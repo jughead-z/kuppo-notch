@@ -10,9 +10,17 @@ A Mac-style notch for Windows, with a glass bar to match. The notch sits at the 
 
 ![Alt+Tab with a picture of every window, with example windows](docs/switch.jpg)
 
+![A file on its way to Kuppo, and Kuppo singing along with a made-up line](docs/shelf-and-lyrics.png)
+
+![Kuppo's hats, AI agents, lyrics and the shelf, with example data](docs/together.png)
+
 ## What it does
 
-- **Kuppo** hangs from the edge of your screen. He watches the pointer, sways to your music, cheers for new messages, worries about empty batteries and naps when you're away. Click him and he hops.
+- **Kuppo** hangs from the edge of your screen. He watches the pointer, sways to your music, cheers for new messages, worries about empty batteries and naps when you're away. Click him and he hops. He types along when you type, and earns hats as you listen to music, finish to-dos and save clips.
+- **Shelf:** drag files, links or text onto the notch and Kuppo holds them. Drag them out again wherever you need them. Your files stay where they are.
+- **AI agents in one place:** see which Claude Code, Codex and Cursor chats are working, need you or are done.
+- **Lyrics that move with the song**, with Kuppo singing along. Off until you turn them on.
+- **Updates in one click.** Kuppo tells you when there is a new version.
 - **Now playing:** title, artist, cover, progress, and previous / play / next. Works with any app that shows up in Windows' own media controls, such as Spotify or YouTube in a browser.
 - **Color that follows the cover** of the current song.
 - **Mouse and headset** at a glance, found automatically.
@@ -21,7 +29,7 @@ A Mac-style notch for Windows, with a glass bar to match. The notch sits at the 
 - **Widgets:** timers, to-dos, calendar, app search, AI limits, GitHub and more, in small tabs.
 - **A new bottom bar, if you want it:** floating glass pills in place of the Windows taskbar, with its own Start menu.
 - **New messages** slide into the notch with the sender and the text. Click one to open its app. During fullscreen games they wait until you're done.
-- **Answer right there.** When Claude Code asks something or wants to run a command, the question and its buttons appear in the notch. Buttons in other apps' notifications can show up too, where the app allows it.
+- **Answer right there.** When Claude Code asks something, or Claude Code or Codex wants to run a command, it appears in the notch with its buttons. Buttons in other apps' notifications can show up too, where the app allows it.
 - **Alt+Tab with live pictures** of your windows, if you want it.
 - **Clipboard list:** what you copied lately, one click away. It's off until you turn it on.
 - **Sound mixer:** a volume slider and mute button for each app, so you can turn the game down and keep your friends loud.
@@ -36,7 +44,7 @@ A Mac-style notch for Windows, with a glass bar to match. The notch sits at the 
 
 The file isn't signed, so Windows may say "Windows protected your PC". If you trust it, choose **More info**, then **Run anyway**.
 
-To remove it, first turn off **Answer Claude Code here** if you use it, and disconnect any services you connected (the **X** on their page), which also removes their keys. Then untick **Start with Windows**, choose **Quit Notch**, and delete the file and the folder `%APPDATA%\Notch`.
+To remove it, first turn off **Answer Claude Code here** and **Answer Codex here** if you use them, and disconnect any services you connected (the **X** on their page), which also removes their keys. Then untick **Start with Windows**, choose **Quit Notch**, and delete the file and the folder `%APPDATA%\Notch`.
 
 ## Using it
 
@@ -49,13 +57,17 @@ To remove it, first turn off **Answer Claude Code here** if you use it, and disc
 | Point at a message | keep it on screen; click the **X** to put it away |
 | Click a button in a message | answer it. If you do nothing, you can still answer in the app itself |
 | `Alt+Tab` | switch windows, once **Notch and bar > New Alt+Tab** is on (it comes with the new bar). Use the arrows or the mouse to pick, `Esc` to leave |
+| Drag something onto the notch | give it to Kuppo |
+| Open the notch and drag from **Day > Shelf** | take it out again; a click opens it |
+| Click Kuppo in the open notch, while nothing plays | choose what he wears |
 | Right-click the notch | settings, clips folder, start with Windows, quit |
 
 Messages come from Windows' own notifications. Notch shows them and forgets them: nothing is saved or sent. The list behind the clock is Windows' own list, so what you clear there is gone from Windows too. A small sound plays with each one. While Notch runs, Windows' own notifications stay quiet: no pop-up and no sound, through Windows' Focus assist, which goes back to how you had it when Notch closes. Alarms still ring, and everything is still in Windows' own list. Turn any of this off, or hide what messages say, under **Messages** in the right-click menu.
 
-**Answer Claude Code here** and **Show their buttons** are off until you turn them on under **Messages**.
+**Answer Claude Code here**, **Answer Codex here** and **Show their buttons** are off until you turn them on under **Messages**.
 
 - *Claude Code:* this adds a small helper to Claude Code's settings (`~/.claude/settings.json`), after saving a copy next to it, and takes it out again when you turn it off. You get Claude's questions, its requests to run or change something, and, in the Claude desktop app, a reminder when a task ends with a question. Nothing is ever allowed without your click, and what's too long to show in full can only be allowed in Claude. Questions stay for 90 seconds and never leave your PC. When a task ends with a question, the notch shows it with a button that opens Claude, because Claude Code only accepts that answer there.
+- *Codex:* this adds the same kind of helper to `~/.codex/hooks.json`. Codex asks you once to trust it, under its Hooks settings. You then get its requests to run or change something.
 - *Other apps:* Windows doesn't hand out these buttons, so Notch reads them from the file where Windows keeps your notifications, without changing it. Some apps only listen to Windows itself, and notifications you type a reply into can't be answered here. Those show without buttons, and a click opens the app as before.
 
 The new Alt+Tab has to listen for its keys, because Windows keeps them for itself. It ignores all other keys, saves nothing, and stops listening during fullscreen games.
@@ -86,9 +98,9 @@ Open the notch and pick a tab. Right-click it and open **Widgets** to hide the o
 |---|---|
 | Home | timer, focus, copied things, to-dos, clips, the week, your next event |
 | Time | timer, focus (Pomodoro), stopwatch, countdowns, break reminders, world clocks, week, progress |
-| Day | to-dos, notes, clipboard list, calendar, screen time, timeline |
+| Day | to-dos, notes, shelf, clipboard list, calendar, lyrics, screen time, timeline, and Kuppo's hats |
 | Tools | app search, screenshot, colour picker, units, currency, recent files, storage, recycle bin, wallpaper |
-| AI | Claude plan limits, Claude Code tokens, Codex, DeepSeek, and shortcuts to Cursor, Gemini, Grok, GLM and OpenCode. **Add or remove** under All limits picks what shows there |
+| AI | agents at work, Claude plan limits, Claude Code tokens, Codex, DeepSeek, and shortcuts to Cursor, Gemini, Grok, GLM and OpenCode. **Add or remove** under All limits picks what shows there |
 | Online | GitHub, Gmail, YouTube, Plausible, DataFast, Dub, and shortcuts to X, Instagram and Search Console |
 
 ## Clips and privacy
@@ -96,7 +108,12 @@ Open the notch and pick a tab. Right-click it and open **Widgets** to hide the o
 - **You choose the sound in clips.** *Discord only* records the people you're with, evened out so quiet friends can be heard, and leaves out games, music and other apps. It works with the Discord desktop app. *Everything I hear* records all apps. Switch any time by right-clicking the notch.
 - **Your microphone is never recorded.** If the voice trigger is on, the microphone is open so Windows' built-in offline speech engine can listen for the phrase. The sound is not stored or sent anywhere.
 - **The last minute lives in memory** and reaches your disk only when you save a clip.
-- **Offline until you connect something.** Widgets that use the internet (currency, calendar, GitHub, Gmail, YouTube, DeepSeek, Plausible, DataFast, Dub) are off at first. Each one contacts only its own service, and only while the notch is open on a page that shows it, or when you open the calendar on the bottom bar. Events you add are saved on this PC only. Your keys are kept in Windows Credential Manager.
+- **Offline until you connect something**, apart from looking for new versions. Widgets that use the internet (currency, calendar, GitHub, Gmail, YouTube, DeepSeek, Plausible, DataFast, Dub) are off at first. Each one contacts only its own service, and only while the notch is open on a page that shows it, or when you open the calendar on the bottom bar. Events you add are saved on this PC only. Your keys are kept in Windows Credential Manager.
+- **Updates:** a few times a day, Notch asks GitHub whether there is a new version. Nothing about you goes along, and nothing is installed without your click. Turn it off under **Notch and bar > Tell me about new versions**.
+- **Lyrics** come from [lrclib.net](https://lrclib.net). While they are on, each song's title, artist and length are sent there, and nothing else.
+- **AI agents:** Notch reads the chat files these apps keep on your PC to see how each chat stands. Nothing is copied or sent.
+- **Typing:** Kuppo only notices that something was typed, never which keys. Turn it off under **Notch and bar**.
+- **The shelf** remembers where your files are, not the files themselves. Links and text on it are saved on your PC until you take them off.
 - **The clipboard list lives in memory** and is gone when Notch closes, except for text you choose to keep. It skips what password managers mark as private.
 - **Widgets keep their data on your PC**, in `%APPDATA%\Notch`. Screen time is off until you turn it on, and stores app names and times only, for a week.
 - A small log (`%TEMP%\notch.log`) holds errors, the name of the microphone in use, matches or near misses for the voice phrase, and how loud each clip's sound was. Never other speech.
@@ -111,6 +128,8 @@ On first start, Notch asks whether to turn clips and the voice trigger on. Both 
 - Memory use is about 120 MB with the bottom bar on and clips off. Clips need more, mostly for the recorded minute.
 - The voice trigger is strict, so that talk and laughter don't save clips. It can miss you, especially with an accent, with noise, or in the middle of a sentence. If it keeps missing you, right-click the notch and pick **Voice trigger > Relaxed**, which clips by mistake more often.
 - Gmail, YouTube, calendar, DeepSeek, Plausible, DataFast and Dub are new, so expect a few rough edges.
+- Lyrics need a player that tells Windows the song's length, and not every song has them.
+- Answering Codex is new. Cursor chats show how they stand, but are answered in Cursor.
 - Protected video, such as some streaming services, may be black in clips.
 - Join sounds, notifications and streams from Discord are recorded along with the voices.
 - *Everything I hear* follows Windows' default outputs. An app set to play somewhere else, other than Discord, is left out.
