@@ -1,6 +1,6 @@
 //! What the bottom bar needs from Windows: open windows, pinned apps, icons, volume and network,
 //! and putting the Windows bar away and back.
-use crate::{system, tools};
+use crate::{icons, system, tools};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -647,13 +647,15 @@ pub fn put_away(ours: HWND, height: i32) {
             if !unsafe { IsWindow(Some(ours)) }.as_bool() {
                 return;
             }
-            if !hides_itself(t) {
-                system::set_text_setting(BEFORE, "shown");
-                hide_itself(t, true);
-            }
-            if !settled {
-                reserve(ours, height);
-            }
+            icons::keep(|| {
+                if !hides_itself(t) {
+                    system::set_text_setting(BEFORE, "shown");
+                    hide_itself(t, true);
+                }
+                if !settled {
+                    reserve(ours, height);
+                }
+            });
         }
     });
 }
@@ -681,6 +683,15 @@ pub fn peeking() -> bool {
 }
 /// Everything as it was. What it needs is saved, so it also works after a crash or a power cut.
 pub fn bring_back(ours: HWND) {
+    let ours = ours.0 as isize;
+    icons::keep_aside(move || give_back(HWND(ours as _)));
+}
+/// The same while Windows ends, when every moment counts.
+pub fn bring_back_now(ours: HWND) {
+    icons::remember();
+    give_back(ours);
+}
+fn give_back(ours: HWND) {
     // Waits for a change that is still being made.
     let _one = CHANGING.lock();
     if CLAIMED.load(Ordering::Relaxed) {

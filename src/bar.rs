@@ -2548,7 +2548,7 @@ extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_APP => push(In::Wake),
         WM_CLOSE => push(In::Quit),
         // Signing out ends everything at once, so this can't wait for its turn.
-        WM_ENDSESSION if wp.0 != 0 && Store::trial().is_none() => taskbar::bring_back(h),
+        WM_ENDSESSION if wp.0 != 0 && Store::trial().is_none() => taskbar::bring_back_now(h),
         _ if m != 0 && m == SHELL.get() => push(In::Shell(wp.0, lp.0)),
         _ => return unsafe { DefWindowProcW(h, m, wp, lp) },
     }

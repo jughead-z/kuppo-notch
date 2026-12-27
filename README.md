@@ -114,6 +114,7 @@ Open the notch and pick a tab. Right-click it and open **Widgets** to hide the o
 - **AI agents:** Notch reads the chat files these apps keep on your PC to see how each chat stands. Nothing is copied or sent.
 - **Typing:** Kuppo only notices that something was pressed, never which keys. That is also why scrolling can set him off. Turn it off under **Notch and bar**.
 - **The shelf** remembers where your files are, not the files themselves. Links and text on it are saved on your PC until you take them off.
+- **Desktop icons:** with the new bar on, Notch remembers where your icons are, on this PC only, because Windows moves them when its own taskbar goes and comes back.
 - **The clipboard list lives in memory** and is gone when Notch closes, except for text you choose to keep. It skips what password managers mark as private.
 - **Widgets keep their data on your PC**, in `%APPDATA%\Notch`. Screen time is off until you turn it on, and stores app names and times only, for a week.
 - A small log (`%TEMP%\notch.log`) holds errors, the name of the microphone in use, matches or near misses for the voice phrase, and how loud each clip's sound was. Never other speech.
@@ -165,6 +166,7 @@ Run the tests with `cargo test`. The voice test only checks real recordings if `
 | `src/events.rs` | events on this PC, and reminders |
 | `src/quick.rs` | what quick settings show and change |
 | `src/taskbar.rs`, `src/tray.rs` | open windows, pinned apps, small icons, and the Windows taskbar |
+| `src/icons.rs` | keeping the desktop's icons in place while the Windows taskbar goes and comes back |
 | `src/menu.rs`, `src/glass.rs` | right-click menus and the glass effect |
 | `src/render.rs` | drawing |
 | `src/panel.rs` | the widgets: tabs, pages, clicks, typing |

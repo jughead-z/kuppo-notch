@@ -10,6 +10,7 @@ mod cursor;
 mod detect;
 mod events;
 mod glass;
+mod icons;
 mod ics;
 mod hats;
 mod kuppo;
