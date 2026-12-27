@@ -1,7 +1,7 @@
 //! Newer versions of Notch. GitHub is asked now and then what the latest release is; nothing about the user
 //! goes along. Only a click downloads it, and only the exact file the release names is put in place.
 use crate::{
-    Event, Tx,
+    Event, Tx, icons,
     messages::{Button, Message, Press},
     online, system, taskbar,
 };
@@ -85,6 +85,7 @@ pub fn spawn(tx: Tx) {
             // What the last update left behind.
             let _ = std::fs::remove_file(old);
         }
+        icons::after_update();
         std::thread::sleep(Duration::from_secs(45));
         loop {
             if system::setting("Updates") {
@@ -151,7 +152,11 @@ pub fn install(tx: Tx) {
     std::thread::spawn(move || {
         let done = download(&n).and_then(|b| {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            put(&exe, &b).map_err(|_| "Notch can't write to its folder".to_string())
+            icons::before_update(&exe);
+            put(&exe, &b).map_err(|_| {
+                icons::after_update();
+                "Notch can't write to its folder".to_string()
+            })
         });
         BUSY.store(false, Ordering::Relaxed);
         START.store(done.is_ok(), Ordering::Relaxed);

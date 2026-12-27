@@ -4,7 +4,8 @@ use crate::{record::log, store::Store, system};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 use windows::{
@@ -24,7 +25,12 @@ struct Memory {
     sizes: BTreeMap<String, Places>,
     /// How we left them after the last change. An icon that is elsewhere now was moved by the user.
     left: Option<Places>,
+    /// Notch's own icon while an update replaces its file: its name, its place, and the size that was for.
+    #[serde(default)]
+    own: Option<(String, (i32, i32), String)>,
 }
+/// Held while icons are being put in place.
+static ONE: Mutex<()> = Mutex::new(());
 impl Memory {
     fn path() -> PathBuf {
         Store::path().with_file_name("icons.json")
@@ -131,6 +137,7 @@ fn wanted(before: &Places, left: Option<&Places>, there: Option<&Places>, rows: 
 
 /// Makes a change that gives the desktop more or less room, and keeps the icons in their places.
 pub fn keep(change: impl FnOnce()) {
+    let _one = ONE.lock();
     system::use_com();
     let Some(d) = Desktop::open() else { return change() };
     let (before, old, (_, step)) = (d.places(), size(room()), d.spacing());
@@ -193,12 +200,96 @@ pub fn remember() {
     }
 }
 
+/// An update is about to replace `exe`. Windows takes the new file for another one and gives its icon the
+/// next free place, so where it is now has to be remembered.
+pub fn before_update(exe: &Path) {
+    let _one = ONE.lock();
+    system::use_com();
+    let path = exe.to_string_lossy();
+    let icon = Desktop::open().and_then(|d| d.places().into_iter().find(|(n, _)| n.eq_ignore_ascii_case(&path)));
+    let mut m = Memory::load();
+    m.own = icon.map(|(name, at)| (name, at, size(room())));
+    m.save();
+}
+/// The update is through, or came to nothing: Notch's own icon goes back.
+pub fn after_update() {
+    if Memory::load().own.is_none() {
+        return;
+    }
+    system::use_com();
+    let start = Instant::now();
+    loop {
+        // The place was for the desktop's size back then, which the bar may still be changing.
+        let timed_out = start.elapsed() > Duration::from_secs(15);
+        let one = ONE.lock();
+        let mut m = Memory::load();
+        let Some((name, at, then)) = m.own.clone() else { return };
+        if timed_out || then == size(room()) {
+            m.own = None;
+            if !timed_out && let Some(d) = Desktop::open() {
+                let want = Places::from([(name.clone(), at)]);
+                // The old file's icon is in the way until Windows notices that it's gone.
+                for _ in 0..15 {
+                    if d.put(&want) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                // What was noted in between is the place Windows gave it.
+                m.sizes.values_mut().for_each(|s| _ = s.remove(&name));
+                if let (Some(left), Some(now)) = (&mut m.left, d.places().remove(&name)) {
+                    left.insert(name, now);
+                }
+            }
+            m.save();
+            return;
+        }
+        drop(one);
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn places(all: &[(&str, i32, i32)]) -> Places {
         all.iter().map(|(n, x, y)| (n.to_string(), (*x, *y))).collect()
+    }
+
+    /// Swaps a file on the real desktop the way an update does. Only with NOTCH_ICONS, and NOTCH_DATA for its notes.
+    #[test]
+    fn own_icon_keeps_its_place() {
+        if std::env::var_os("NOTCH_ICONS").is_none() || Store::trial().is_none() {
+            return;
+        }
+        system::use_com();
+        let dir = PathBuf::from(std::env::var_os("USERPROFILE").unwrap()).join("Desktop");
+        let exe = dir.join(format!("Kuppo test {}.exe", std::process::id()));
+        let name = exe.to_string_lossy().into_owned();
+        let old = exe.with_extension("old.exe");
+        let d = Desktop::open().unwrap();
+        let others = d.places();
+        let wait = || std::thread::sleep(Duration::from_millis(1500));
+        std::fs::write(&exe, "MZ").unwrap();
+        wait();
+        d.put(&Places::from([(name.clone(), (1184, 412))]));
+        wait();
+        let at = d.places().get(&name).copied();
+        before_update(&exe);
+        std::fs::rename(&exe, &old).unwrap();
+        std::fs::write(&exe, "MZ").unwrap();
+        wait();
+        let moved = d.places().get(&name).copied();
+        std::fs::remove_file(&old).unwrap();
+        after_update();
+        wait();
+        let after = d.places().get(&name).copied();
+        std::fs::remove_file(&exe).unwrap();
+        wait();
+        println!("put {at:?}, Windows made it {moved:?}, back at {after:?}");
+        assert!(at.is_some() && moved != at && after == at);
+        assert!(Memory::load().own.is_none() && d.places() == others);
     }
 
     #[test]
