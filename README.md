@@ -112,7 +112,7 @@ Open the notch and pick a tab. Right-click it and open **Widgets** to hide the o
 - **Updates:** a few times a day, Notch asks GitHub whether there is a new version. Nothing about you goes along, and nothing is installed without your click. Turn it off under **Notch and bar > Tell me about new versions**.
 - **Lyrics** come from [lrclib.net](https://lrclib.net). While they are on, each song's title, artist and length are sent there, and nothing else.
 - **AI agents:** Notch reads the chat files these apps keep on your PC to see how each chat stands. Nothing is copied or sent.
-- **Typing:** Kuppo only notices that something was typed, never which keys. Turn it off under **Notch and bar**.
+- **Typing:** Kuppo only notices that something was pressed, never which keys. That is also why scrolling can set him off. Turn it off under **Notch and bar**.
 - **The shelf** remembers where your files are, not the files themselves. Links and text on it are saved on your PC until you take them off.
 - **The clipboard list lives in memory** and is gone when Notch closes, except for text you choose to keep. It skips what password managers mark as private.
 - **Widgets keep their data on your PC**, in `%APPDATA%\Notch`. Screen time is off until you turn it on, and stores app names and times only, for a week.

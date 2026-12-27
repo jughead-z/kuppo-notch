@@ -71,6 +71,9 @@ impl Kuppo {
         self.hop = 1.;
         self.glad = Some(Instant::now() + Duration::from_millis(1300));
     }
+    pub fn is_typing(&self, now: Instant) -> bool {
+        self.typing.is_some_and(|t| now < t)
+    }
     /// The user is typing. What, nobody here knows.
     pub fn types(&mut self) {
         self.typing = Some(Instant::now() + Duration::from_millis(1400));

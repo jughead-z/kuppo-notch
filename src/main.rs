@@ -271,7 +271,9 @@ struct App {
     line: (Option<usize>, f32),
     grabbed_at: (i32, i32),
     /// The last input Windows knows of, where the pointer was, and how often only the first changed.
-    last_input: (u32, (i32, i32), u32),
+    last_input: (u32, (i32, i32)),
+    /// When something was used with the pointer staying where it is, lately.
+    presses: Vec<Instant>,
     /// Seconds of music since the last whole minute.
     heard: u32,
     /// When the last clip was saved.
@@ -575,16 +577,27 @@ impl App {
         let p = taskbar::pointer().0;
         let left = self.origin.0 as f32 + (SURFACE.0 - self.w.x) / 2. * self.scale;
         self.kuppo.look_at((p.x as f32 - left) / self.scale - self.spot.0, (p.y - self.origin.1) as f32 / self.scale - self.h.x.min(80.) / 2.);
-        let types = self.notice_typing((p.x, p.y), system::last_input());
-        self.kuppo.think(Instant::now()) || types
+        self.kuppo.think(Instant::now())
     }
-    /// Something was used and the pointer stayed where it is, twice in a row: most likely the keyboard.
+    /// Whether someone could be typing right now, with Kuppo there to join in.
+    fn may_type(&self) -> bool {
+        self.spot.2 >= 0.5 && system::idle_seconds() < 10
+    }
+    /// Something was used a few times and the pointer stayed where it is: most likely the keyboard.
     /// This never learns which keys, only that Windows' clock of the last input went on.
-    fn notice_typing(&mut self, pointer: (i32, i32), input: u32) -> bool {
-        let (last, place, times) = self.last_input;
-        let only_keys = input != last && pointer == place && last != 0;
-        self.last_input = (input, pointer, if only_keys { times + 1 } else { 0 });
-        let types = self.last_input.2 >= 2 && system::setting("KuppoTypes") && system::animations();
+    fn notice_typing(&mut self, pointer: (i32, i32), input: u32, now: Instant) -> bool {
+        let (last, place) = std::mem::replace(&mut self.last_input, (input, pointer));
+        // Typing shakes the desk, and the mouse on it, a little.
+        if (pointer.0 - place.0).abs().max((pointer.1 - place.1).abs()) > 2 {
+            self.presses.clear();
+            return false;
+        }
+        if input == last || last == 0 {
+            return false;
+        }
+        self.presses.retain(|t| now - *t < Duration::from_millis(1500));
+        self.presses.push(now);
+        let types = (self.presses.len() >= 3 || self.kuppo.is_typing(now)) && system::setting("KuppoTypes") && system::animations();
         if types {
             self.kuppo.types();
         }
@@ -1930,7 +1943,8 @@ fn new_app((view, hit): (HWND, HWND), tx: Tx, commands: mpsc::Sender<Command>, l
         f_words: 0.,
         line: (None, 0.),
         grabbed_at: (0, 0),
-        last_input: (0, (0, 0), 0),
+        last_input: (0, (0, 0)),
+        presses: vec![],
         heard: 0,
         saved: None,
         open: false,
@@ -2073,6 +2087,7 @@ fn main() -> Result<()> {
         }
 
         let (mut frame, mut second) = (Instant::now(), Instant::now());
+        let mut typing = Instant::now();
         let mut dirty = true;
         let mut msg = MSG::default();
         loop {
@@ -2099,6 +2114,12 @@ fn main() -> Result<()> {
             while let Ok(e) = events.try_recv() {
                 app.event(e);
                 dirty = true;
+            }
+            let may_type = app.may_type();
+            if may_type && typing.elapsed() >= Duration::from_millis(180) {
+                typing = Instant::now();
+                let p = taskbar::pointer().0;
+                dirty |= app.notice_typing((p.x, p.y), system::last_input(), typing);
             }
             if second.elapsed() >= Duration::from_secs(1) {
                 second = Instant::now();
@@ -2143,7 +2164,7 @@ fn main() -> Result<()> {
             dirty = false;
             // Drawing may have set something new in motion.
             if !moving && !app.panel.moving() {
-                MsgWaitForMultipleObjects(None, false, if live { 28 } else if app.covered && !app.game || app.volume.is_some() { 100 } else { 1000 }, QS_ALLINPUT);
+                MsgWaitForMultipleObjects(None, false, if live { 28 } else if app.covered && !app.game || app.volume.is_some() { 100 } else if may_type { 200 } else { 1000 }, QS_ALLINPUT);
             }
         }
     }
@@ -2240,9 +2261,18 @@ mod tests {
         let (mut a, _told) = test_app();
         a.has_kuppo = true;
         settle(&mut a);
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        // Slow typing, with checks between the keys that see nothing new, and a mouse that shakes.
+        assert!(!a.notice_typing((5, 5), 10, at(0)) && !a.notice_typing((5, 5), 20, at(200)) && !a.notice_typing((5, 5), 20, at(400)));
+        assert!(!a.notice_typing((6, 5), 30, at(600)) && !a.notice_typing((6, 5), 30, at(800)) && a.notice_typing((5, 5), 40, at(1000)));
+        // Then every key keeps him going.
+        assert!(a.notice_typing((5, 5), 50, at(1200)));
         // A click without moving is no typing, and neither is moving.
-        assert!(!a.notice_typing((5, 5), 10) && !a.notice_typing((5, 5), 20) && !a.notice_typing((5, 5), 20));
-        assert!(!a.notice_typing((5, 5), 30) && !a.notice_typing((9, 9), 40));
+        a.kuppo = kuppo::Kuppo::new();
+        a.presses.clear();
+        assert!(!a.notice_typing((5, 5), 60, at(9000)) && !a.notice_typing((5, 5), 70, at(9200)) && !a.notice_typing((5, 5), 70, at(9400)));
+        assert!((0..9).all(|i| !a.notice_typing((50 + i * 9, 5), 80 + i as u32, at(9600 + i as u64 * 200))));
         a.kuppo.types();
         (0..40).for_each(|_| _ = a.step(1. / 60.));
         save(&a, "kuppo-types");
