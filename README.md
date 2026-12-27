@@ -1,6 +1,6 @@
 # Kuppo Notch
 
-A Mac-style notch for Windows, with a glass bar to match. The notch sits at the top of your screen, shows the time and what's playing, and opens when you click it. Kuppo lives in it. One small native app, written in Rust.
+A Mac-style notch for Windows, with a glass bar to match. The notch sits at the top of your screen, shows the time and what's playing, and opens when you click it. Kuppo lives in it. One small native app, written in Rust, and open source.
 
 ![Kuppo in the notch: he looks around, is happy about a message, sways to music and worries about a low battery](docs/kuppo.gif)
 
@@ -42,7 +42,7 @@ A Mac-style notch for Windows, with a glass bar to match. The notch sits at the 
 3. In the setup window, tick what you want, then pick your microphone and headset. Say "notch clip it" to check that it hears you.
 4. Right-click the notch and pick **Start with Windows** if you want it every day.
 
-The file isn't signed, so Windows may say "Windows protected your PC". If you trust it, choose **More info**, then **Run anyway**.
+The file isn't signed, so Windows may say "Windows protected your PC". If you trust it, choose **More info**, then **Run anyway**. You can also build it yourself, as described below.
 
 To remove it, first turn off **Answer Claude Code here** and **Answer Codex here** if you use them, and disconnect any services you connected (the **X** on their page), which also removes their keys. Then untick **Start with Windows**, choose **Quit Notch**, and delete the file and the folder `%APPDATA%\Notch`.
 
@@ -122,6 +122,68 @@ If you share clips, ask the people in the call first: their voices may be in the
 
 On first start, Notch asks whether to turn clips and the voice trigger on. Both are off until you tick them, and you can switch them later from the right-click menu. With clips off, neither the screen nor the microphone is used.
 
+## Building
+
+Set up [Rust](https://rustup.rs):
+
+```powershell
+rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
+rustup default stable-x86_64-pc-windows-gnu
+rustup target add x86_64-pc-windows-gnullvm
+rustup component add rust-mingw --target x86_64-pc-windows-gnullvm
+```
+
+Then, in this folder:
+
+```powershell
+cargo build --release
+```
+
+The app is `target\x86_64-pc-windows-gnullvm\release\notch.exe`, a single file you can put anywhere.
+
+Run the tests with `cargo test`. The voice test only checks real recordings if `NOTCH_WAVS` points to a folder of `.wav` files: names starting with `yes` must trigger the phrase, names starting with `no` must not.
+
+`build.sh` does the same from Git Bash, but keeps the build output in the temp folder. `release.sh` makes the file for the releases page, in `dist`.
+
+## How it's put together
+
+| File | Job |
+|---|---|
+| `src/main.rs` | window, input, animation, alerts, menu |
+| `src/bar.rs`, `src/mixer.rs` | the bottom bar, its Start menu and the sound mixer |
+| `src/switch.rs`, `src/thumbs.rs` | Alt+Tab and the live pictures of windows |
+| `src/kuppo.rs`, `src/hats.rs` | Kuppo, who lives in the notch, and what he wears |
+| `src/shelf.rs` | dragging things onto the notch and out again |
+| `src/lyrics.rs` | finding the words of a song |
+| `src/update.rs` | looking for new versions and installing them |
+| `src/messages.rs` | new messages, from Windows' notifications |
+| `src/ask.rs` | questions from Claude Code and Codex: the helper they run, the way to the notch, and their settings |
+| `src/agents.rs` | how the Claude Code, Codex and Cursor chats on this PC stand |
+| `src/buttons.rs` | the buttons in other apps' notifications |
+| `src/quiet.rs` | keeping Windows' own notifications quiet, and undoing it |
+| `src/calendar.rs`, `src/bar/day.rs` | the calendar behind the bottom bar's clock: the month, and a day's events with their form |
+| `src/events.rs` | events on this PC, and reminders |
+| `src/quick.rs` | what quick settings show and change |
+| `src/taskbar.rs`, `src/tray.rs` | open windows, pinned apps, small icons, and the Windows taskbar |
+| `src/menu.rs`, `src/glass.rs` | right-click menus and the glass effect |
+| `src/render.rs` | drawing |
+| `src/panel.rs` | the widgets: tabs, pages, clicks, typing |
+| `src/motion.rs` | animations in the panel |
+| `src/store.rs` | timers, to-dos and notes, and saving them |
+| `src/online.rs`, `src/ics.rs` | connected services, AI limits, calendars |
+| `src/tools.rs` | search, units, currency, wallpaper and other tools |
+| `src/media.rs` | what's playing, and controlling it |
+| `src/copies.rs` | the clipboard list |
+| `src/battery.rs` | battery levels |
+| `src/detect.rs` | finding the mouse and headset |
+| `src/record.rs` | screen and Discord sound, saving clips |
+| `src/cursor.rs` | the mouse pointer in clips |
+| `src/voice.rs` | the voice trigger |
+| `src/setup.rs` | the first-start window |
+| `src/sound.rs` | microphone and output lists, the "clip saved" and message sounds |
+| `src/system.rs` | time, settings, start with Windows |
+| `build.rs` | icon and version details of the exe |
+
 ## Known limits
 
 - The bottom bar shows on your main screen.
@@ -133,3 +195,11 @@ On first start, Notch asks whether to turn clips and the voice trigger on. Both 
 - Protected video, such as some streaming services, may be black in clips.
 - Join sounds, notifications and streams from Discord are recorded along with the voices.
 - *Everything I hear* follows Windows' default outputs. An app set to play somewhere else, other than Discord, is left out.
+
+## Credits
+
+The battery protocols were documented by the HyperHeadset and Attack-Shark-Battery-KDE projects.
+
+## License
+
+[GPL-3.0](LICENSE): you can use, change and share Kuppo Notch. If you share your own version, share its code under the same license.
