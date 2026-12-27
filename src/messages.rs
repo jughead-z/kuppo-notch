@@ -120,6 +120,21 @@ pub fn all_seen() {
     UNSEEN.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
+/// New ones whose app hasn't been in front since: Windows' number, what opens the app, and its name.
+static UNREAD: Mutex<Vec<(u32, String, String)>> = Mutex::new(Vec::new());
+/// How many wait for this app. Notifications and pins may name the same app differently.
+pub fn unread(open: &str, key: &str, name: &str) -> usize {
+    UNREAD.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|u| is_of(u, open, key, name)).count()
+}
+/// The app came to the front.
+pub fn all_read(open: &str, key: &str, name: &str) {
+    UNREAD.lock().unwrap_or_else(|e| e.into_inner()).retain(|u| !is_of(u, open, key, name));
+}
+fn is_of(u: &(u32, String, String), open: &str, key: &str, name: &str) -> bool {
+    let id = u.1.strip_prefix("shell:AppsFolder\\").unwrap_or(&u.1).to_lowercase();
+    !id.is_empty() && (u.1.eq_ignore_ascii_case(open) || id == key) || u.2.to_lowercase() == name.to_lowercase()
+}
+
 /// Goes up whenever Windows' list has changed.
 pub static CHANGES: AtomicU32 = AtomicU32::new(0);
 
@@ -335,6 +350,7 @@ pub fn spawn(tx: Tx) {
                 u.retain(|i| ids.contains(i));
                 u.extend(&new);
             }
+            UNREAD.lock().unwrap_or_else(|e| e.into_inner()).retain(|u| ids.contains(&u.0));
             if !new.is_empty() {
                 came = Some(Instant::now());
             }
@@ -344,6 +360,7 @@ pub fn spawn(tx: Tx) {
             }
             for (n, _) in now.iter().zip(&ids).filter(|(_, i)| new.contains(i)) {
                 if let Some(m) = read(n) {
+                    UNREAD.lock().unwrap_or_else(|e| e.into_inner()).push((m.id, m.open.clone(), m.app.clone()));
                     tx.send(Event::Message(m));
                 }
             }
@@ -403,6 +420,17 @@ mod tests {
         assert_eq!(fresh(&mut seen, &[3, 2, 1]), [3]);
         assert!(fresh(&mut seen, &[3]).is_empty());
         assert_eq!(fresh(&mut seen, &[5, 4]), [5, 4]);
+    }
+
+    #[test]
+    fn unread_until_opened() {
+        let u = |i, open: &str, app: &str| (i, open.to_string(), app.to_string());
+        *UNREAD.lock().unwrap() = vec![u(1, "shell:AppsFolder\\com.squirrel.Chat.Chat", "Chat"), u(2, "shell:AppsFolder\\com.squirrel.Chat.Chat", "Chat"), u(3, "shell:AppsFolder\\Mail_x!App", "Mail"), u(4, "", "Windows")];
+        // A desktop app is known by its name, a store app by its number.
+        let (chat, mail) = (("C:\\chat\\update.exe", "c:\\chat\\chat.exe", "chat"), ("x", "mail_x!app", "Post"));
+        assert_eq!((unread(chat.0, chat.1, chat.2), unread(mail.0, mail.1, mail.2), unread("", "", "Other")), (2, 1, 0));
+        all_read(chat.0, chat.1, chat.2);
+        assert_eq!((unread(chat.0, chat.1, chat.2), unread(mail.0, mail.1, mail.2)), (0, 1));
     }
 
     #[test]
@@ -472,6 +500,32 @@ mod tests {
             done += 1;
         }
         assert_eq!(done, 2);
+    }
+
+    /// Two made-up ones from PowerShell, counted for its icon until they are taken back. Run with NOTCH_UNREAD=1.
+    #[test]
+    fn counts_real_ones() {
+        if std::env::var_os("NOTCH_UNREAD").is_none() {
+            return;
+        }
+        system::use_com();
+        ON.store(true, Ordering::Relaxed);
+        let (tx, _got) = std::sync::mpsc::channel();
+        spawn(Tx(tx));
+        std::thread::sleep(Duration::from_secs(3));
+        let script = r#"[void][Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]
+            $x = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent(5)
+            [void]$x.GetElementsByTagName('text').Item(0).AppendChild($x.CreateTextNode('Kuppo badge test'))
+            $n = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe')
+            1..2 | % { $n.Show([Windows.UI.Notifications.ToastNotification]::new($x)); Start-Sleep -Milliseconds 400 }"#;
+        std::process::Command::new("powershell").args(["-NoProfile", "-Command", script]).status().unwrap();
+        let count = || unread("", "", "Windows PowerShell");
+        let until = |n| (0..80).any(|_| count() == n || { std::thread::sleep(Duration::from_millis(100)); false });
+        let came = until(2);
+        println!("came: {came}, counted {}", count());
+        let ours: Vec<u32> = earlier().unwrap().iter().filter(|o| o.m.title == "Kuppo badge test").map(|o| o.m.id).collect();
+        remove(&ours);
+        assert!(came && until(0), "left {}", count());
     }
 
     /// Waits for one real notification with a known title. The user's own are never printed.

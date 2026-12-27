@@ -85,6 +85,7 @@ Right-click the notch and pick **Notch and bar > New bar instead of Windows' one
 | Click the clock | open the calendar: the month on the left, that day's plans on the right. **+** adds an event, a click on one changes or deletes it, and Kuppo reminds you in the notch. The gear lists your calendars. Scroll to change the month. **Earlier notifications** at the bottom lists what came in: click one to open its app, or clear them |
 | Click the speaker | open the sound mixer: drag a slider, scroll on it, or click an app's icon to mute it |
 | Click the small arrow | see the small icons of apps in the background |
+| Look at an app's icon | see how many new messages wait in it. The number goes when you open the app |
 | Right-click an app | pin it, move it, or close its windows |
 | Right-click an empty spot on the bar | choose whether apps fill the whole screen or stop above the bar, or turn the bar off |
 

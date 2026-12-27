@@ -108,6 +108,7 @@ const FOOT: f32 = 58.;
 const TINT: f32 = 0.52;
 const DARK: Rgb = [0.043, 0.039, 0.055];
 const ALERT: Rgb = [1.0, 0.62, 0.25];
+const UNREAD: Rgb = [0.86, 0.16, 0.22];
 
 /// Whether a focus round runs in the notch.
 pub static FOCUS: AtomicBool = AtomicBool::new(false);
@@ -466,6 +467,19 @@ fn items(pins: &[Pin], open: &[Window], extra: &mut Vec<Pin>) -> Vec<Item> {
     pinned.chain(extra.iter().map(|p| Item { pin: p.clone(), pinned: false, windows: of(p) })).collect()
 }
 
+/// The unread messages a chat app writes into its window title, as in "(3) Chat" or "Chat (3)".
+/// Only for these apps: a browser's page or a folder can carry a number that means something else.
+fn in_title(app: &str, title: &str) -> usize {
+    const CHATS: [&str; 7] = ["discord", "telegram", "whatsapp", "messenger", "slack", "signal", "teams"];
+    let app = app.to_lowercase();
+    if !CHATS.iter().any(|c| app.contains(c)) {
+        return 0;
+    }
+    let first = title.trim().strip_prefix('(').and_then(|t| t.split_once(')')).map(|t| t.0);
+    let last = title.trim().strip_suffix(')').and_then(|t| t.rsplit_once('(')).map(|t| t.1);
+    first.into_iter().chain(last).find_map(|n| n.parse().ok()).unwrap_or(0)
+}
+
 /// An app that was started from the bar: its icon hops until a window is there.
 struct Launch {
     key: String,
@@ -510,6 +524,8 @@ struct Bar {
     front: isize,
     /// Windows asking for attention.
     calls: HashSet<isize>,
+    /// How many unread messages each app has, where there are any.
+    unread: HashMap<String, usize>,
     icons: HashMap<String, Option<Vec<u8>>>,
     asked: HashSet<String>,
 
@@ -631,8 +647,18 @@ impl Bar {
         self.extra = extra;
         let front = taskbar::front();
         self.calls.retain(|c| *c != front && open.iter().any(|w| w.id == *c));
-        let changed = items != self.items || front != self.front;
-        (self.items, self.front) = (items, front);
+        let unread = items.iter().filter_map(|i| {
+            let p = &i.pin;
+            if self.real && i.windows.iter().any(|w| w.id == front) {
+                messages::all_read(&p.open, &p.key, &p.name);
+            }
+            let titles = i.windows.iter().map(|w| in_title(&p.name, &w.title)).max().unwrap_or(0);
+            let n = messages::unread(&p.open, &p.key, &p.name).max(titles);
+            (n > 0).then(|| (p.key.clone(), n))
+        });
+        let unread = unread.collect();
+        let changed = items != self.items || front != self.front || unread != self.unread;
+        (self.items, self.front, self.unread) = (items, front, unread);
         for l in &mut self.launches {
             let has = self.items.iter().find(|i| i.pin.key == l.key).map_or(0, |i| i.windows.len());
             if l.came.is_none() && has > l.had {
@@ -1849,12 +1875,38 @@ impl Bar {
             let letter: String = item.pin.name.chars().take(1).flat_map(char::to_uppercase).collect();
             r.text(&letter, Font::Title, Center, icon, WHITE, 0.9);
         }
+        self.draw_unread(r, key, icon);
         r.unsquish();
         let running = !item.windows.is_empty();
         let long = m.ease(name(("dot", key)), if front || calls { 16. } else if running { 5. } else { 0. }, 0., 14.);
         let c = if calls { ALERT } else { mix(WHITE, self.accent, on) };
         r.round(Rect::new(x + (w - long) / 2., y + PILL - 5., long, 3.), 1.5, c, 0.6 + 0.4 * on.max(calls as u8 as f32));
         self.hits.borrow_mut().push((Rect::new(x - 1.5, y, w + 3., PILL), hit));
+    }
+
+    /// How many messages wait, in the corner of the app's icon.
+    fn draw_unread(&self, r: &Renderer, key: &str, icon: Rect) {
+        let n = self.unread.get(key).copied().unwrap_or(0);
+        let k = self.motion.spring(name(("unread", key)), (n > 0) as u8 as f32, 0.);
+        if k < 0.05 {
+            return;
+        }
+        // On a very full bar there is only room for a dot.
+        if icon.w < 22. {
+            let at = Rect::new(icon.x + icon.w - 5. * k, icon.y - 1., 6. * k, 6. * k);
+            return r.round(at, 3. * k, UNREAD, k.min(1.));
+        }
+        let text = if n > 99 { "99+".into() } else { n.to_string() };
+        let (h, w) = (15. * k, (r.width(&text, Font::Tiny) + 8.).max(15.) * k);
+        // It grows to the left of the corner, so that it stays off the next icon.
+        let mid = (icon.x + icon.w + 4. - w / 2. / k, icon.y + 4.);
+        let at = Rect::new(mid.0 - w / 2., mid.1 - h / 2., w, h);
+        r.round(Rect::new(at.x - 1.5, at.y - 1.5, w + 3., h + 3.), h / 2. + 1.5, DARK, 0.9 * k.min(1.));
+        r.round(at, h / 2., UNREAD, k.min(1.));
+        // On its way out there is no number any more.
+        if n > 0 {
+            r.text(&text, Font::Tiny, Center, at, WHITE, k.min(1.));
+        }
     }
 
     /// The app's name after resting on it.
@@ -2575,6 +2627,7 @@ fn new_bar(view: HWND, hit: HWND, real: bool, path: PathBuf, jobs: mpsc::Sender<
         list: Default::default(),
         front: 0,
         calls: HashSet::new(),
+        unread: HashMap::new(),
         icons: HashMap::new(),
         asked: HashSet::new(),
         apps: vec![],
@@ -2797,6 +2850,13 @@ mod tests {
         // A window with a lower number doesn't push in front of what was already there.
         assert_eq!(keys(&[window(1, "c"), window(5, "z"), window(7, "z")]), ["a0", "b0", "z2", "c1"]);
         assert_eq!(keys(&[window(1, "c")]), ["a0", "b0", "c1"]);
+    }
+
+    #[test]
+    fn numbers_in_titles() {
+        for (app, title, n) in [("Discord", "(3) Discord | #general | Friends", 3), ("Telegram Desktop", "Telegram (12)", 12), ("Discord", "#general (new) | Friends - Discord", 0), ("Discord", "", 0), ("Google Chrome", "(4) Videos - Google Chrome", 0), ("File Explorer", "New folder (2)", 0)] {
+            assert_eq!(in_title(app, title), n, "{app}: {title}");
+        }
     }
 
     /// After a driver reset or a new screen size, the same window gets a new surface.
@@ -3140,7 +3200,7 @@ mod tests {
                 }
             }
             b.front = b.items.iter().find_map(|i| i.windows.first()).map_or(0, |w| w.id);
-            for (file, pop, text) in [("plain", None, ""), ("search", Some(Pop::Search), "disc"), ("sum", Some(Pop::Search), "48*12"), ("empty", Some(Pop::Search), ""), ("start", Some(Pop::Start), ""), ("power", Some(Pop::Start), ""), ("tucked", None, ""), ("tray", Some(Pop::Tray), ""), ("volume", Some(Pop::Volume), ""), ("quick", Some(Pop::Quick), ""), ("outputs", Some(Pop::Quick), ""), ("month", Some(Pop::Month), ""), ("month-away", Some(Pop::Month), ""), ("month-new", Some(Pop::Month), ""), ("month-change", Some(Pop::Month), ""), ("month-places", Some(Pop::Month), ""), ("notes", Some(Pop::Month), ""), ("notes-none", Some(Pop::Month), ""), ("windows", Some(Pop::Windows("other app".into())), "")] {
+            for (file, pop, text) in [("plain", None, ""), ("unread", None, ""), ("search", Some(Pop::Search), "disc"), ("sum", Some(Pop::Search), "48*12"), ("empty", Some(Pop::Search), ""), ("start", Some(Pop::Start), ""), ("power", Some(Pop::Start), ""), ("tucked", None, ""), ("tray", Some(Pop::Tray), ""), ("volume", Some(Pop::Volume), ""), ("quick", Some(Pop::Quick), ""), ("outputs", Some(Pop::Quick), ""), ("month", Some(Pop::Month), ""), ("month-away", Some(Pop::Month), ""), ("month-new", Some(Pop::Month), ""), ("month-change", Some(Pop::Month), ""), ("month-places", Some(Pop::Month), ""), ("notes", Some(Pop::Month), ""), ("notes-none", Some(Pop::Month), ""), ("windows", Some(Pop::Windows("other app".into())), "")] {
                 b.line = Line::new(text);
                 b.rows = rows(&b.apps, text);
                 for row in &b.rows {
@@ -3149,6 +3209,7 @@ mod tests {
                     }
                 }
                 (b.covered, b.power, b.sure) = (file == "tucked", file == "power", (file == "power").then_some(3));
+                b.unread = if file == "unread" { b.items.iter().zip([1, 4, 27, 120]).map(|(i, n)| (i.pin.key.clone(), n)).collect() } else { HashMap::new() };
                 b.outputs = file == "outputs";
                 if b.outputs {
                     // As long as the list gets, on a PC without radios.
