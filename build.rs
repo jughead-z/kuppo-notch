@@ -50,8 +50,11 @@ fn version_info() -> Vec<u8> {
         .flat_map(u32::to_le_bytes)
         .collect();
     let strings: Vec<_> = [
+        ("CompanyName", "jughead-z"),
         ("FileDescription", "Notch"), // the name Task Manager shows
-        ("ProductName", "Notch"),
+        ("InternalName", "notch"),
+        ("LegalCopyright", "Copyright (C) 2026 jughead-z. GPL-3.0-only."),
+        ("ProductName", "Kuppo Notch"),
         ("OriginalFilename", "Notch.exe"),
         ("FileVersion", &version),
         ("ProductVersion", &version),

@@ -145,7 +145,7 @@ The app is `target\x86_64-pc-windows-gnullvm\release\notch.exe`, a single file y
 
 Run the tests with `cargo test`. The voice test only checks real recordings if `NOTCH_WAVS` points to a folder of `.wav` files: names starting with `yes` must trigger the phrase, names starting with `no` must not.
 
-`build.sh` does the same from Git Bash, but keeps the build output in the temp folder. `release.sh` makes the file for the releases page, in `dist`.
+`build.sh` does the same from Git Bash, but keeps the build output in the temp folder. `release.sh` makes the file for the releases page, in `dist`. GitHub Actions runs it for each version tag: see [making a release](docs/signing.md).
 
 ## How it's put together
 
@@ -186,6 +186,14 @@ Run the tests with `cargo test`. The voice test only checks real recordings if `
 | `src/sound.rs` | microphone and output lists, the "clip saved" and message sounds |
 | `src/system.rs` | time, settings, start with Windows |
 | `build.rs` | icon and version details of the exe |
+
+## Code signing policy
+
+Releases aren't signed yet. The plan is free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org), if they accept the project.
+
+- **What gets signed:** only `Notch.exe`, built by [GitHub Actions](.github/workflows/release.yml) from the source in this repository.
+- **Committer, reviewer and approver:** [jughead-z](https://github.com/jughead-z). Changes from anyone else are reviewed before they are merged, and each release is approved by hand.
+- **Privacy policy:** Notch collects no data about you. On its own it only asks GitHub for new versions, which you can turn off. Everything else that goes online does so after you turn it on or connect it. [Clips and privacy](#clips-and-privacy) lists what each part sends, and to whom.
 
 ## Known limits
 
