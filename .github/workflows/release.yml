@@ -1,0 +1,134 @@
+# Builds Notch.exe from the source here, so that anyone can check where a release comes from.
+# A version tag also signs it, once SignPath is set up (see docs/signing.md), and drafts a release.
+# Started by hand, it only builds and tests.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-gnu
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the version
+        id: version
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustup target add x86_64-pc-windows-gnullvm
+          rustup component add rust-mingw --target x86_64-pc-windows-gnullvm
+      - name: Build
+        run: bash release.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: unsigned
+          path: dist/Notch.exe
+          if-no-files-found: error
+
+  # Apart from the build, because some tests may need sound or a screen that GitHub's machines lack.
+  # A failure shows up in red, but does not hold back the draft.
+  test:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustup target add x86_64-pc-windows-gnullvm
+          rustup component add rust-mingw --target x86_64-pc-windows-gnullvm
+      - run: bash build.sh test --locked
+
+  # Skipped until the SignPath settings exist. SignPath waits for a person to approve each release.
+  sign:
+    needs: build
+    if: github.ref_type == 'tag' && vars.SIGNPATH_ORGANIZATION_ID != ''
+    runs-on: windows-2025
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: SignPath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          github-artifact-id: ${{ needs.build.outputs.artifact-id }}
+          parameters: |
+            version: "${{ needs.build.outputs.version }}"
+          wait-for-completion-timeout-in-seconds: 6000
+          output-artifact-directory: signed
+      - name: Check the signature
+        shell: pwsh
+        run: |
+          $s = Get-AuthenticodeSignature signed/Notch.exe
+          $s | Format-List Status, StatusMessage, SignerCertificate
+          if ($s.Status -ne 'Valid') { exit 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed
+          path: signed/Notch.exe
+          if-no-files-found: error
+
+  # A draft: nobody gets it, and no Notch updates to it, until it is published by hand.
+  draft:
+    needs: [build, sign]
+    # Goes on without a signature when signing is not set up, but not when it failed.
+    if: ${{ !cancelled() && github.ref_type == 'tag' && needs.build.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.sign.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.sign.result == 'success' && 'signed' || 'unsigned' }}
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: Notch.exe
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          # shellcheck disable=SC2016 # the backticks are for the release notes
+          printf 'What is new goes here.\n\n[Code signing policy](https://github.com/%s#code-signing-policy)\n\nSHA-256: `%s`\n' \
+            "$GH_REPO" "$(sha256sum Notch.exe | cut -d' ' -f1)" > notes.md
+          gh release create "v$VERSION" Notch.exe --draft --verify-tag --title "Kuppo Notch $VERSION" --notes-file notes.md
