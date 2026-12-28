@@ -116,7 +116,7 @@ Open the notch and pick a tab. Right-click it and open **Widgets** to hide the o
 - **Your microphone is never recorded.** If the voice trigger is on, the microphone is open so Windows' built-in offline speech engine can listen for the phrase. The sound is not stored or sent anywhere.
 - **The last minute lives in memory** and reaches your disk only when you save a clip.
 - **Offline until you connect something**, apart from looking for new versions. Widgets that use the internet (currency, calendar, GitHub, Gmail, YouTube, DeepSeek, Plausible, DataFast, Dub) are off at first. Each one contacts only its own service, and only while the notch is open on a page that shows it, or when you open the calendar on the bottom bar. Events you add are saved on this PC only. Your keys are kept in Windows Credential Manager.
-- **Updates:** a few times a day, Notch asks GitHub whether there is a new version. Nothing about you goes along, and nothing is installed without your click. Turn it off under **Notch and bar > Tell me about new versions**.
+- **Updates:** every half hour, Notch asks GitHub whether there is a new version. Kuppo tells you once, and reminds you once a day while it waits. Nothing about you goes along, and nothing is installed without your click. Turn it off under **Notch and bar > Tell me about new versions**.
 - **Lyrics** come from [lrclib.net](https://lrclib.net). While they are on, each song's title, artist and length are sent there, and nothing else.
 - **AI agents:** Notch reads the chat files these apps keep on your PC to see how each chat stands. Nothing is copied or sent.
 - **Typing:** Kuppo only notices that something was pressed, never which keys. That is also why scrolling can set him off. Turn it off under **Notch and bar**.

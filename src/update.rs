@@ -12,13 +12,16 @@ use std::{
         Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows::Win32::Security::Cryptography::*;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const LATEST: &str = "https://api.github.com/repos/jughead-z/kuppo-notch/releases/latest";
 const PAGE: &str = "https://github.com/jughead-z/kuppo-notch/releases/latest";
+/// How soon a new version is noticed, and when to remind of one that is still waiting.
+const EVERY: Duration = Duration::from_secs(30 * 60);
+const REMIND: Duration = Duration::from_secs(24 * 3600);
 const FILES: &str = "https://github.com/jughead-z/kuppo-notch/releases/download/";
 
 #[derive(Clone, PartialEq, Debug)]
@@ -41,6 +44,16 @@ pub enum News {
 static FOUND: Mutex<Option<New>> = Mutex::new(None);
 pub fn found() -> Option<New> {
     FOUND.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+/// The version the user was told of last, and when.
+static TOLD: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+/// Whether to tell of it: at once when it is new, and then only once in a while.
+fn news(told: &mut Option<(String, Instant)>, version: &str, now: Instant) -> bool {
+    if told.as_ref().is_some_and(|(v, at)| v == version && now.duration_since(*at) < REMIND) {
+        return false;
+    }
+    *told = Some((version.into(), now));
+    true
 }
 /// Set once the new file is in place: it starts when this one ends.
 static START: AtomicBool = AtomicBool::new(false);
@@ -66,7 +79,9 @@ fn look(tx: &Tx, asked: bool) {
         Ok(v) => match newer(&v, VERSION) {
             Some(n) => {
                 *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some(n.clone());
-                tx.send(Event::Update(News::Out(n)));
+                if news(&mut TOLD.lock().unwrap_or_else(|e| e.into_inner()), &n.version, Instant::now()) || asked {
+                    tx.send(Event::Update(News::Out(n)));
+                }
             }
             None if asked => tx.send(Event::Update(News::Latest)),
             None => {}
@@ -91,7 +106,7 @@ pub fn spawn(tx: Tx) {
             if system::setting("Updates") {
                 look(&tx, false);
             }
-            std::thread::sleep(Duration::from_secs(8 * 3600));
+            std::thread::sleep(EVERY);
         }
     });
 }
@@ -189,6 +204,17 @@ mod tests {
 
     fn release(tag: &str, url: &str, digest: &str) -> Value {
         json!({"tag_name": tag, "assets": [{"name": "Other.zip"}, {"name": "Notch.exe", "digest": digest, "browser_download_url": url}]})
+    }
+
+    #[test]
+    fn tells_once_and_reminds_daily() {
+        let (mut told, start) = (None, Instant::now());
+        assert!(news(&mut told, "1.1.0", start));
+        assert!(!news(&mut told, "1.1.0", start + EVERY));
+        // One that is newer still doesn't wait.
+        assert!(news(&mut told, "1.2.0", start + EVERY * 2));
+        assert!(!news(&mut told, "1.2.0", start + REMIND));
+        assert!(news(&mut told, "1.2.0", start + EVERY * 2 + REMIND));
     }
 
     #[test]
