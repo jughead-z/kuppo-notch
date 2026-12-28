@@ -9,6 +9,7 @@ mod copies;
 mod cursor;
 mod detect;
 mod events;
+mod find;
 mod glass;
 mod icons;
 mod ics;
@@ -29,6 +30,7 @@ mod render;
 mod setup;
 mod shelf;
 mod sound;
+mod spot;
 mod store;
 mod switch;
 mod system;
@@ -647,8 +649,8 @@ impl App {
         let middle = self.at.origin.0 + (SURFACE.0 / 2. * self.at.scale) as i32;
         let r = RECT { left: middle - half, top: self.at.origin.1, right: middle + half, bottom: self.at.origin.1 + (28. * self.at.scale) as i32 };
         if system::setting("NotchTuck") {
-            // Only Chrome has its tabs right there; over every other app the notch stays.
-            let covered = taskbar::front_covers(r).map(|c| c && taskbar::front_is("chrome.exe"));
+            // Only browsers have their tabs right there; over every other app the notch stays.
+            let covered = taskbar::front_covers(r).map(|c| c && taskbar::front_browses());
             self.at.under.see(covered, Instant::now());
         } else {
             self.at.under = Default::default();
@@ -1226,7 +1228,7 @@ impl App {
         let mut screen = screen_items(&screen_choice(), &system::screens());
         screen.extend([
             line(),
-            item(15, "\u{E73F}", "Tuck away in Chrome").switch(system::setting("NotchTuck")),
+            item(15, "\u{E73F}", "Tuck away in browsers").switch(system::setting("NotchTuck")),
             item(22, "\u{E76E}", "Kuppo lives here").switch(self.has_kuppo),
             item(26, "\u{E765}", "Kuppo types along with you").switch(system::setting("KuppoTypes")).grey(!self.has_kuppo),
             note("He only notices that you type, never what"),
@@ -1235,6 +1237,7 @@ impl App {
             line(),
             item(14, "\u{E75B}", "New bar instead of Windows' one").switch(bar::wanted()),
             item(20, "\u{E8A9}", "New Alt+Tab instead of Windows' one").switch(switch::wanted()),
+            item(31, "\u{E721}", "Search from anywhere").hint(spot::shortcut()).switch(spot::wanted()),
             line(),
             item(30, "\u{E895}", "Tell me about new versions").switch(system::setting("Updates")),
             note("Asks GitHub a few times a day. Nothing about you goes along"),
@@ -1271,6 +1274,7 @@ impl App {
                 Some(n) => item(29, "\u{E896}", format!("Update to {}", n.version)),
                 None => item(29, "\u{E895}", "Look for a new version").hint(update::VERSION),
             },
+            item(5, "\u{E721}", "Search this PC").hint(spot::shortcut()).grey(!spot::wanted()),
             item(4, "\u{E8C8}", "Clipboard list").hint(if self.copies_shortcut { "Ctrl+Alt+X" } else { "" }),
             item(3, "\u{E765}", "Open or close the notch").hint(if self.shortcut { "Ctrl+Alt+N" } else { "" }),
             line(),
@@ -1292,6 +1296,10 @@ impl App {
             }
             4 => {
                 push(Input::CopiesKey);
+                return false;
+            }
+            5 => {
+                spot::open();
                 return false;
             }
             10 => {
@@ -1333,6 +1341,11 @@ impl App {
                 let on = !switch::wanted();
                 switch::set_wanted(on);
                 if on { switch::start() } else { switch::stop() }
+            }
+            31 => {
+                let on = !spot::wanted();
+                system::set_setting("Search", on);
+                if on { spot::start() } else { spot::stop() }
             }
             15 => {
                 system::set_setting("NotchTuck", !system::setting("NotchTuck"));
@@ -1421,7 +1434,9 @@ impl App {
     }
 
     fn check_game(&mut self, raise: bool) {
-        switch::game(system::fullscreen());
+        let game = system::fullscreen();
+        switch::game(game);
+        spot::game(game);
         for p in each(&mut self.at, &mut self.others) {
             p.game = system::fullscreen_on(p.area);
             // Games may put themselves on top at any time, so keep reclaiming the spot.
@@ -2286,6 +2301,9 @@ fn main() -> Result<()> {
         if switch::wanted() {
             switch::start();
         }
+        if spot::wanted() {
+            spot::start();
+        }
         events::watch();
         if bar::wanted() {
             bar::start();
@@ -2301,6 +2319,7 @@ fn main() -> Result<()> {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
                     switch::stop();
+                    spot::stop();
                     bar::stop();
                     if !trial {
                         quiet::end();

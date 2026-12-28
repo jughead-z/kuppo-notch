@@ -3,7 +3,7 @@
 use crate::{icons, system, tools};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Mutex,
@@ -426,12 +426,29 @@ pub fn front_covers(r: RECT) -> Option<bool> {
     }
 }
 
-/// Whether the window in front belongs to this program, like "chrome.exe".
-pub fn front_is(exe: &str) -> bool {
+/// Whether a browser is in front.
+pub fn front_browses() -> bool {
     let h = unsafe { GetForegroundWindow() };
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
-    owner(h, pid).is_some_and(|o| o.0.rsplit('\\').next() == Some(exe))
+    owner(h, pid).is_some_and(|(key, _, face)| {
+        // One from the Store has its program in `face`.
+        let path = if face.is_empty() { key } else { face.to_lowercase() };
+        path.rsplit('\\').next().is_some_and(|exe| browsers().contains(exe))
+    })
+}
+/// Those that may not have told Windows about themselves, such as ones that run without being installed.
+const BROWSERS: [&str; 16] = ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "arc.exe", "zen.exe", "librewolf.exe", "waterfox.exe", "floorp.exe", "chromium.exe", "thorium.exe", "comet.exe", "dia.exe", "duckduckgo.exe"];
+/// The programs of all browsers, in lower case. Each one that is installed is on Windows' own list.
+fn browsers() -> &'static HashSet<String> {
+    static ALL: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| system::browser_commands().iter().filter_map(|c| program(c)).chain(BROWSERS.map(String::from)).collect())
+}
+/// `chrome.exe` out of `"C:\Program Files\...\chrome.exe" --flag`.
+fn program(command: &str) -> Option<String> {
+    let c = command.trim().to_lowercase();
+    let path = &c[..c.find(".exe")? + 4];
+    path.rsplit(['\\', '"', '/']).next().map(String::from)
 }
 
 /// Whether an app has our place. Switching apps leaves it free for an instant, which doesn't count.
@@ -752,6 +769,15 @@ pub fn guard(pid: Option<u32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browsers_are_known() {
+        assert_eq!(program("\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -osint").as_deref(), Some("firefox.exe"));
+        assert_eq!(program("C:\\Apps\\Some Browser.exe").as_deref(), Some("some browser.exe"));
+        assert_eq!(program("nothing"), None);
+        assert!(["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe"].iter().all(|b| browsers().contains(*b)));
+        assert!(!browsers().contains("explorer.exe") && !browsers().contains("code.exe"));
+    }
 
     #[test]
     fn shortcuts_match_their_windows() {

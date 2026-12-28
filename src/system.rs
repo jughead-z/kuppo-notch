@@ -294,6 +294,29 @@ pub fn class_text(key: &str, name: &str) -> Option<String> {
         (r == ERROR_SUCCESS && !s.is_empty()).then_some(s)
     })
 }
+/// What starts each browser that is installed.
+pub fn browser_commands() -> Vec<String> {
+    const LIST: &str = "SOFTWARE\\Clients\\StartMenuInternet";
+    let mut all = vec![];
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let mut list = HKEY::default();
+        if unsafe { RegOpenKeyExW(root, &HSTRING::from(LIST), None, KEY_READ, &mut list) }.is_err() {
+            continue;
+        }
+        for i in 0.. {
+            let mut b = [0u16; 256];
+            if unsafe { RegEnumKeyW(list, i, Some(&mut b)) }.is_err() {
+                break;
+            }
+            let n = b.iter().position(|c| *c == 0).unwrap_or(b.len());
+            all.extend(class_text(&format!("{LIST}\\{}\\shell\\open\\command", String::from_utf16_lossy(&b[..n])), ""));
+        }
+        unsafe {
+            let _ = RegCloseKey(list);
+        }
+    }
+    all
+}
 pub fn text_setting(name: &str) -> Option<String> {
     let (mut b, name) = ([0u16; 300], HSTRING::from(name));
     let mut n = size_of_val(&b) as u32;

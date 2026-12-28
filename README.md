@@ -32,9 +32,11 @@ A Mac-style notch for Windows, with a glass bar to match. The notch sits at the 
 - **New messages** slide into the notch with the sender and the text. Click one to open its app. During fullscreen games they wait until you're done.
 - **Answer right there.** When Claude Code asks something, or Claude Code or Codex wants to run a command, it appears in the notch with its buttons. Buttons in other apps' notifications can show up too, where the app allows it.
 - **Alt+Tab with live pictures** of your windows, if you want it.
+- **Search from anywhere:** `Alt+Space` finds your apps, files and folders, does sums and units, and searches the web.
 - **Clipboard list:** what you copied lately, one click away. It's off until you turn it on.
 - **Sound mixer:** a volume slider and mute button for each app, so you can turn the game down and keep your friends loud.
 - **Out of the way in games:** the notch hides in fullscreen games, and clips keep working. You can also keep it on top.
+- **Out of the way in browsers:** it tucks itself away over your tabs, whichever browser you use.
 
 ## Download
 
@@ -54,6 +56,7 @@ To remove it, first turn off **Answer Claude Code here** and **Answer Codex here
 | Click the notch, or `Ctrl+Alt+N` | open or close it |
 | `Ctrl+Alt+C` | save the last minute as a clip |
 | `Ctrl+Alt+X` | open the clipboard list, once it is turned on |
+| `Alt+Space` | search your PC. Type, pick with the arrows, and press `Enter` to open or `Ctrl+Enter` to see where a file is. If another app already has these keys, it is `Ctrl+Alt+Space`; the right-click menu shows which |
 | Say **"notch clip it"** | save a clip, hands-free (at most once a minute). Say it on its own, not in the middle of a sentence |
 | Point at a message | keep it on screen; click the **X** to put it away |
 | Click a button in a message | answer it. If you do nothing, you can still answer in the app itself |
@@ -119,6 +122,7 @@ Open the notch and pick a tab. Right-click it and open **Widgets** to hide the o
 - **Typing:** Kuppo only notices that something was pressed, never which keys. That is also why scrolling can set him off. Turn it off under **Notch and bar**.
 - **The shelf** remembers where your files are, not the files themselves. Links and text on it are saved on your PC until you take them off.
 - **Desktop icons:** with the new bar on, Notch remembers where your icons are, on this PC only, because Windows moves them when its own taskbar goes and comes back.
+- **Search** looks at the names of your files, never at what's in them. It makes its list when you open it, keeps it in memory only, and sends nothing anywhere, unless you pick **Search the web**. Turn it off under **Notch and bar > Search from anywhere**.
 - **The clipboard list lives in memory** and is gone when Notch closes, except for text you choose to keep. It skips what password managers mark as private.
 - **Widgets keep their data on your PC**, in `%APPDATA%\Notch`. Screen time is off until you turn it on, and stores app names and times only, for a week.
 - A small log (`%TEMP%\notch.log`) holds errors, the name of the microphone in use, matches or near misses for the voice phrase, and how loud each clip's sound was. Never other speech.
@@ -157,6 +161,7 @@ Run the tests with `cargo test`. The voice test only checks real recordings if `
 | `src/main.rs` | window, input, animation, alerts, menu |
 | `src/bar.rs`, `src/mixer.rs` | the bottom bar, its Start menu and the sound mixer |
 | `src/switch.rs`, `src/thumbs.rs` | Alt+Tab and the live pictures of windows |
+| `src/spot.rs`, `src/find.rs` | the search from anywhere, and its list of files |
 | `src/kuppo.rs`, `src/hats.rs` | Kuppo, who lives in the notch, and what he wears |
 | `src/shelf.rs` | dragging things onto the notch and out again |
 | `src/lyrics.rs` | finding the words of a song |
@@ -202,6 +207,8 @@ Releases aren't signed yet. The plan is free code signing provided by [SignPath.
 
 - The bottom bar shows on your main screen, also when the notch is on others.
 - Memory use is about 120 MB with the bottom bar on and clips off. Clips need more, mostly for the recorded minute.
+- Search leaves out hidden files, the folders of Windows and of programs, and network and USB drives.
+- While search is on, `Alt+Space` no longer opens a window's own small menu.
 - The voice trigger is strict, so that talk and laughter don't save clips. It can miss you, especially with an accent, with noise, or in the middle of a sentence. If it keeps missing you, right-click the notch and pick **Voice trigger > Relaxed**, which clips by mistake more often.
 - Gmail, YouTube, calendar, DeepSeek, Plausible, DataFast and Dub are new, so expect a few rough edges.
 - Lyrics need a player that tells Windows the song's length, and not every song has them.

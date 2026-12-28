@@ -274,13 +274,14 @@ enum Cell_ {
 
 /// One line of search results.
 #[derive(Clone, PartialEq, Debug)]
-enum Row {
+pub enum Row {
     App(Found),
     Sum(String),
     Web(String),
 }
 
-fn rows(apps: &[Found], text: &str) -> Vec<Row> {
+/// The web always comes last.
+pub fn rows(apps: &[Found], text: &str) -> Vec<Row> {
     let text = text.trim();
     if text.is_empty() {
         return vec![];
@@ -303,6 +304,9 @@ fn browse(apps: &[Found]) -> Vec<Found> {
     all
 }
 
+pub fn search_web(text: &str) {
+    system::open(&format!("https://www.google.com/search?q={}", escaped(text)));
+}
 /// Safe inside a web address.
 fn escaped(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
@@ -954,7 +958,7 @@ impl Bar {
         match r {
             Row::App(_) => {}
             Row::Sum(s) => tools::copy(&s),
-            Row::Web(s) => system::open(&format!("https://www.google.com/search?q={}", escaped(&s))),
+            Row::Web(s) => search_web(&s),
         }
     }
 
