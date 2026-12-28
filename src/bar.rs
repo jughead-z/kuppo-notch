@@ -1,6 +1,7 @@
 //! The bottom bar: floating pills in place of the Windows bar. It runs on its own thread with its own
 //! windows, so neither it nor the notch ever waits for the other.
 use crate::{
+    battery::{self, Battery},
     Typed,
     calendar::{self, Calendar, Link, Look},
     events::{self, Source},
@@ -198,6 +199,7 @@ enum Hit {
     Search,
     App(String),
     Tray,
+    Battery,
     /// One of the small icons.
     Small(usize),
     Net,
@@ -582,6 +584,8 @@ struct Bar {
     /// The app changed last: what was read just before must not move its slider back.
     voice_set: Option<(String, Instant)>,
     net: Net,
+    /// This laptop's own; nothing on other PCs.
+    battery: Option<Battery>,
     quick: quick::State,
     quick_turn: u32,
     /// The list of outputs is unfolded.
@@ -775,8 +779,9 @@ impl Bar {
 
     /// Everything that is looked at once a second.
     fn tick(&mut self) -> bool {
-        let old = (self.volume, self.time.clone(), self.game, self.unseen);
+        let old = (self.volume, self.time.clone(), self.game, self.unseen, self.battery);
         self.volume = taskbar::volume();
+        self.battery = battery::laptop();
         self.time = system::time_text();
         self.date = system::short_date();
         self.game = system::fullscreen();
@@ -806,7 +811,7 @@ impl Bar {
             self.look_voices();
         }
         let covered = self.check_cover();
-        self.refresh() || covered || old != (self.volume, self.time.clone(), self.game, self.unseen)
+        self.refresh() || covered || old != (self.volume, self.time.clone(), self.game, self.unseen, self.battery)
     }
     fn raise(&self) {
         for h in self.glass.iter().map(|g| g.hwnd).chain([self.view, self.hit]) {
@@ -1376,6 +1381,12 @@ impl Bar {
                     self.set_volume(v, !m);
                 }
             }
+            Hit::Battery => {
+                self.close();
+                if self.real {
+                    system::open("ms-settings:batterysaver");
+                }
+            }
             Hit::SoundSettings => {
                 self.close();
                 system::open("ms-settings:sound");
@@ -1763,7 +1774,10 @@ impl Bar {
         // Where everything goes, so all shadows can be drawn first.
         let clock_w = 32. + r.width(&self.date, Font::Body) + 8. + r.width(&self.time, Font::Time);
         let mut clock = Rect::new(w - SIDE - clock_w, TOP, clock_w, PILL);
-        let mut tray = Rect::new(clock.x - GAP - 112., TOP, 112., PILL);
+        let charge = self.battery.map(|b| format!("{}%", b.level));
+        // The icon, its number and some air.
+        let charge_w = charge.as_ref().map_or(0., |t| 24. + r.width(t, Font::Time) + 18.);
+        let mut tray = Rect::new(clock.x - GAP - 112. - charge_w, TOP, 112. + charge_w, PILL);
         let n = self.items.len() as f32;
         let room = w - 2. * (w - tray.x + GAP).max(SIDE + 2. * PILL + 2. * GAP);
         let cell = (CELL + 3.).min((room - 11.) / n.max(1.));
@@ -1799,7 +1813,7 @@ impl Bar {
             self.draw_app(r, item, mid.x + 7. + i as f32 * cell, mid.y, cell - 3.);
         }
 
-        // Small icons, network, volume.
+        // Small icons, network, volume, and on a laptop its battery.
         self.pill(r, tray, 0.);
         let net = match self.net {
             Net::None => "\u{F384}",
@@ -1815,6 +1829,15 @@ impl Bar {
             r.text(icon, Font::Icon, Center, at, white, 0.95);
             r.unsquish();
             self.hits.borrow_mut().push((Rect::new(at.x, tray.y, 34., PILL), h));
+        }
+        if let (Some(b), Some(text)) = (self.battery, &charge) {
+            let at = Rect::new(tray.x + 107., tray.y + 5., charge_w, 34.);
+            let c = if b.low() { crate::RED } else { white };
+            r.round(at, 17., white, 0.11 * self.hot(&Hit::Battery));
+            self.bloom(r, &Hit::Battery, at, 17., 1.);
+            r.text(b.icon(), Font::Icon, Center, Rect::new(at.x + 7., at.y, 20., at.h), c, 0.95);
+            r.text(text, Font::Time, Right, Rect::new(at.x + 26., at.y, at.w - 36., at.h), c, 0.95);
+            self.hits.borrow_mut().push((Rect::new(at.x, tray.y, at.w, PILL), Hit::Battery));
         }
 
         self.pill(r, clock, self.hot(&Hit::Clock));
@@ -2666,6 +2689,7 @@ fn new_bar(view: HWND, hit: HWND, real: bool, path: PathBuf, jobs: mpsc::Sender<
         voices_due: false,
         voice_set: None,
         net: Net::Cable,
+        battery: None,
         quick: Default::default(),
         quick_turn: 0,
         outputs: false,
@@ -3183,6 +3207,7 @@ mod tests {
         assert!(b.all.len() > 20 && b.all.windows(2).all(|w| w[0].name.to_lowercase() < w[1].name.to_lowercase()));
         for (width, many) in [(1920., 0), (1366., 0), (1280., 30)] {
             b.width = width;
+            b.battery = None;
             let mut r = Renderer::new(win(), width as u32, TALL as u32, 1.).unwrap();
             let mut list = b.items.clone();
             for i in 0..many {
@@ -3200,7 +3225,7 @@ mod tests {
                 }
             }
             b.front = b.items.iter().find_map(|i| i.windows.first()).map_or(0, |w| w.id);
-            for (file, pop, text) in [("plain", None, ""), ("unread", None, ""), ("search", Some(Pop::Search), "disc"), ("sum", Some(Pop::Search), "48*12"), ("empty", Some(Pop::Search), ""), ("start", Some(Pop::Start), ""), ("power", Some(Pop::Start), ""), ("tucked", None, ""), ("tray", Some(Pop::Tray), ""), ("volume", Some(Pop::Volume), ""), ("quick", Some(Pop::Quick), ""), ("outputs", Some(Pop::Quick), ""), ("month", Some(Pop::Month), ""), ("month-away", Some(Pop::Month), ""), ("month-new", Some(Pop::Month), ""), ("month-change", Some(Pop::Month), ""), ("month-places", Some(Pop::Month), ""), ("notes", Some(Pop::Month), ""), ("notes-none", Some(Pop::Month), ""), ("windows", Some(Pop::Windows("other app".into())), "")] {
+            for (file, pop, text) in [("plain", None, ""), ("unread", None, ""), ("battery", None, ""), ("battery-low", None, ""), ("battery-full", None, ""), ("search", Some(Pop::Search), "disc"), ("sum", Some(Pop::Search), "48*12"), ("empty", Some(Pop::Search), ""), ("start", Some(Pop::Start), ""), ("power", Some(Pop::Start), ""), ("tucked", None, ""), ("tray", Some(Pop::Tray), ""), ("volume", Some(Pop::Volume), ""), ("quick", Some(Pop::Quick), ""), ("outputs", Some(Pop::Quick), ""), ("month", Some(Pop::Month), ""), ("month-away", Some(Pop::Month), ""), ("month-new", Some(Pop::Month), ""), ("month-change", Some(Pop::Month), ""), ("month-places", Some(Pop::Month), ""), ("notes", Some(Pop::Month), ""), ("notes-none", Some(Pop::Month), ""), ("windows", Some(Pop::Windows("other app".into())), "")] {
                 b.line = Line::new(text);
                 b.rows = rows(&b.apps, text);
                 for row in &b.rows {
@@ -3210,6 +3235,12 @@ mod tests {
                 }
                 (b.covered, b.power, b.sure) = (file == "tucked", file == "power", (file == "power").then_some(3));
                 b.unread = if file == "unread" { b.items.iter().zip([1, 4, 27, 120]).map(|(i, n)| (i.pin.key.clone(), n)).collect() } else { HashMap::new() };
+                b.battery = match file {
+                    "battery" => Some(Battery { level: 87, charging: false }),
+                    "battery-low" => Some(Battery { level: 9, charging: false }),
+                    "battery-full" => Some(Battery { level: 100, charging: true }),
+                    _ => None,
+                };
                 b.outputs = file == "outputs";
                 if b.outputs {
                     // As long as the list gets, on a PC without radios.

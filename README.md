@@ -23,7 +23,8 @@ A Mac-style notch for Windows, with a glass bar to match. The notch sits at the 
 - **Updates in one click.** Kuppo tells you when there is a new version.
 - **Now playing:** title, artist, cover, progress, and previous / play / next. Works with any app that shows up in Windows' own media controls, such as Spotify or YouTube in a browser.
 - **Color that follows the cover** of the current song.
-- **Mouse and headset** at a glance, found automatically.
+- **Mouse, headset and laptop battery** at a glance, found automatically, with a warning when one runs low.
+- **On the screen you want:** the main one, another one, or all of them.
 - **Clock and date.**
 - **One-minute clips:** saves the last minute of your main screen, even if you weren't "recording".
 - **Widgets:** timers, to-dos, calendar, app search, AI limits, GitHub and more, in small tabs.
@@ -60,6 +61,7 @@ To remove it, first turn off **Answer Claude Code here** and **Answer Codex here
 | Drag something onto the notch | give it to Kuppo |
 | Open the notch and drag from **Day > Shelf** | take it out again; a click opens it |
 | Click Kuppo in the open notch, while nothing plays | choose what he wears |
+| Right-click the notch, then **Notch and bar > Show the notch on** | choose its screen, or every screen. It opens on the one where you click it, and `Ctrl+Alt+N` opens it where the pointer is |
 | Right-click the notch | settings, clips folder, start with Windows, quit |
 
 Messages come from Windows' own notifications. Notch shows them and forgets them: nothing is saved or sent. The list behind the clock is Windows' own list, so what you clear there is gone from Windows too. A small sound plays with each one. While Notch runs, Windows' own notifications stay quiet: no pop-up and no sound, through Windows' Focus assist, which goes back to how you had it when Notch closes. Alarms still ring, and everything is still in Windows' own list. Turn any of this off, or hide what messages say, under **Messages** in the right-click menu.
@@ -84,6 +86,7 @@ Right-click the notch and pick **Notch and bar > New bar instead of Windows' one
 | Click the network icon | open quick settings: Wi-Fi, Bluetooth, sound output, brightness, volume, dark mode, screenshot and more |
 | Click the clock | open the calendar: the month on the left, that day's plans on the right. **+** adds an event, a click on one changes or deletes it, and Kuppo reminds you in the notch. The gear lists your calendars. Scroll to change the month. **Earlier notifications** at the bottom lists what came in: click one to open its app, or clear them |
 | Click the speaker | open the sound mixer: drag a slider, scroll on it, or click an app's icon to mute it |
+| Look at the battery, on a laptop | see how full it is. A click opens Windows' battery settings |
 | Click the small arrow | see the small icons of apps in the background |
 | Look at an app's icon | see how many new messages wait in it. The number goes when you open the app |
 | Right-click an app | pin it, move it, or close its windows |
@@ -197,7 +200,7 @@ Releases aren't signed yet. The plan is free code signing provided by [SignPath.
 
 ## Known limits
 
-- The bottom bar shows on your main screen.
+- The bottom bar shows on your main screen, also when the notch is on others.
 - Memory use is about 120 MB with the bottom bar on and clips off. Clips need more, mostly for the recorded minute.
 - The voice trigger is strict, so that talk and laughter don't save clips. It can miss you, especially with an accent, with noise, or in the middle of a sentence. If it keeps missing you, right-click the notch and pick **Voice trigger > Relaxed**, which clips by mistake more often.
 - Gmail, YouTube, calendar, DeepSeek, Plausible, DataFast and Dub are new, so expect a few rough edges.

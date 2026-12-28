@@ -7,11 +7,36 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Battery {
     pub level: u8,
     pub charging: bool,
+}
+
+/// This laptop's own battery; nothing on a PC without one.
+pub fn laptop() -> Option<Battery> {
+    let mut s = SYSTEM_POWER_STATUS::default();
+    unsafe { GetSystemPowerStatus(&mut s) }.ok()?;
+    parse_laptop(s.ACLineStatus, s.BatteryFlag, s.BatteryLifePercent)
+}
+/// Windows says 255 for what it doesn't know, and sets 128 when there is no battery.
+fn parse_laptop(plugged: u8, flags: u8, level: u8) -> Option<Battery> {
+    (flags & 128 == 0 && level <= 100).then_some(Battery { level, charging: plugged == 1 })
+}
+
+impl Battery {
+    pub fn low(self) -> bool {
+        !self.charging && self.level <= crate::LOW[0]
+    }
+    /// A battery as full as this one, with a bolt while it charges.
+    pub fn icon(self) -> &'static str {
+        const PLAIN: [&str; 11] = ["\u{E850}", "\u{E851}", "\u{E852}", "\u{E853}", "\u{E854}", "\u{E855}", "\u{E856}", "\u{E857}", "\u{E858}", "\u{E859}", "\u{E83F}"];
+        const BOLT: [&str; 11] = ["\u{E85A}", "\u{E85B}", "\u{E85C}", "\u{E85D}", "\u{E85E}", "\u{E85F}", "\u{E860}", "\u{E861}", "\u{E862}", "\u{E83E}", "\u{EA93}"];
+        let all = if self.charging { BOLT } else { PLAIN };
+        all[(self.level.min(100) as usize + 5) / 10]
+    }
 }
 
 const POLL: Duration = Duration::from_secs(60);
@@ -168,6 +193,19 @@ mod tests {
         s.set(Source::Presence, Some(Slot::Connected));
         s.set(Source::Known, None);
         assert_eq!(got(), [Some(Slot::Connected), Some(b), Some(Slot::Connected)]);
+    }
+
+    #[test]
+    fn laptop_battery() {
+        let b = |level, charging| Some(Battery { level, charging });
+        assert_eq!(parse_laptop(0, 1, 87), b(87, false));
+        assert_eq!(parse_laptop(1, 9, 40), b(40, true));
+        // No battery, and one Windows knows nothing about yet.
+        assert_eq!(parse_laptop(1, 128, 255), None);
+        assert_eq!(parse_laptop(255, 255, 255), None);
+        assert_eq!(parse_laptop(0, 0, 255), None);
+        let icon = |level, charging| Battery { level, charging }.icon();
+        assert_eq!([icon(0, false), icon(4, false), icon(50, false), icon(100, false), icon(100, true)], ["\u{E850}", "\u{E850}", "\u{E855}", "\u{E83F}", "\u{EA93}"]);
     }
 
     #[test]

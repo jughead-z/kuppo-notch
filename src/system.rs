@@ -209,8 +209,30 @@ pub fn date_text() -> String {
     text(&b, n)
 }
 
+/// Every screen, the main one first and then from left to right.
+pub fn screens() -> Vec<RECT> {
+    unsafe extern "system" fn one(_: HMONITOR, _: HDC, r: *mut RECT, all: LPARAM) -> windows::core::BOOL {
+        unsafe { (*(all.0 as *mut Vec<RECT>)).push(*r) };
+        true.into()
+    }
+    let mut all: Vec<RECT> = vec![];
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(one), LPARAM(&raw mut all as isize));
+        if all.is_empty() {
+            all.push(RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: GetSystemMetrics(SM_CYSCREEN) });
+        }
+    }
+    // The main screen always starts at zero.
+    all.sort_by_key(|r| ((r.left, r.top) != (0, 0), r.left, r.top));
+    all
+}
+
 /// True when the focused window covers the whole main screen (a game or fullscreen video).
 pub fn fullscreen() -> bool {
+    fullscreen_on(screens()[0])
+}
+/// The same for any screen.
+pub fn fullscreen_on(s: RECT) -> bool {
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.is_invalid() || hwnd == GetShellWindow() {
@@ -230,12 +252,6 @@ pub fn fullscreen() -> bool {
         if GetWindowRect(hwnd, &mut r).is_err() {
             return false;
         }
-        let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let mon = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
-        if !GetMonitorInfoW(mon, &mut m).as_bool() {
-            return false;
-        }
-        let s = m.rcMonitor;
         r.left <= s.left && r.top <= s.top && r.right >= s.right && r.bottom >= s.bottom
     }
 }

@@ -230,7 +230,9 @@ impl Menu {
                 _ => 30.,
             };
             r.text(&it.label, if bold { Font::Time } else { Font::Body }, Left, Rect::new(b.x + left + side, b.y, b.w - left - taken, h), WHITE, ink);
-            r.text(&it.hint, Font::Small, Right, right, WHITE, 0.45 * a);
+            // A chosen one has its tick at the end.
+            let hint = if matches!(it.kind, Kind::Pick(true)) { Rect { x: right.x - 24., ..right } } else { right };
+            r.text(&it.hint, Font::Small, Right, hint, WHITE, 0.45 * a);
             match it.kind {
                 Kind::Switch(on) => {
                     let k = m.ease(name(("switch", it.id)), on as u8 as f32, on as u8 as f32, 18.);
@@ -437,6 +439,24 @@ mod tests {
             let first = m.rows().iter().position(Item::live).unwrap();
             assert_eq!(m.at((EDGE + 50., EDGE + PAD + 10.)), Some(first));
         }
+        // Where the notch shows, with one, two and three screens.
+        let screens = [(0, 1920), (1920, 4480), (4480, 5760)].map(|(left, right)| windows::Win32::Foundation::RECT { left, top: 0, right, bottom: 1080 });
+        for (n, choice, picked) in [(1, "1", 600), (2, "1", 601), (3, crate::EVERY, 650)] {
+            let kept = std::mem::replace(&mut m.items, crate::screen_items(choice, &screens[..n]));
+            (m.page, m.row, m.scroll) = (None, None, 0.);
+            let ids: Vec<usize> = m.items.iter().filter(|i| matches!(i.kind, Kind::Pick(true))).map(|i| i.id).collect();
+            assert_eq!(ids, [picked]);
+            m.motion.begin();
+            r.begin();
+            m.paint(&r, 1.).unwrap();
+            let px = r.pixels(w, h).unwrap();
+            if let Some(d) = std::env::var_os("NOTCH_PICTURES") {
+                std::fs::write(PathBuf::from(d).join(format!("menu-screens{n}.raw")), px).unwrap();
+            }
+            m.items = kept;
+        }
+        (m.page, m.row, m.scroll) = (Some(2), None, 0.);
+        m.step(1);
         // The arrow keys bring the last of many into view.
         m.step(-1);
         assert!(m.row == Some(m.rows().len() - 1) && (m.scroll - (m.full() - MOST)).abs() < 1.);

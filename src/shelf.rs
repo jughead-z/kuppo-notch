@@ -1,6 +1,6 @@
 //! Things Kuppo holds for the user: files, links and text, dragged onto the notch and out of it again.
 //! Files stay where they are; the shelf only remembers their place.
-use crate::{Input, push, record, tools};
+use crate::{Input, push_from, record, tools};
 use serde::{Deserialize, Serialize};
 use std::{
     path::Path,
@@ -115,6 +115,8 @@ fn read(d: &IDataObject) -> Vec<Thing> {
 struct Target {
     /// What is over the notch now is something Kuppo can hold.
     fits: AtomicBool,
+    /// The window it is for, as a number: there is one on every screen with a notch.
+    window: isize,
 }
 impl Target_Impl {
     fn say(&self, effect: *mut DROPEFFECT) {
@@ -135,7 +137,7 @@ impl IDropTarget_Impl for Target_Impl {
         self.fits.store(fits, Ordering::Relaxed);
         self.say(effect);
         if fits {
-            push(Input::Landing(true));
+            push_from(self.window, Input::Landing(true));
         }
         Ok(())
     }
@@ -144,14 +146,14 @@ impl IDropTarget_Impl for Target_Impl {
         Ok(())
     }
     fn DragLeave(&self) -> Result<()> {
-        push(Input::Landing(false));
+        push_from(self.window, Input::Landing(false));
         Ok(())
     }
     fn Drop(&self, d: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
         self.say(effect);
-        push(Input::Landing(false));
+        push_from(self.window, Input::Landing(false));
         if self.fits.load(Ordering::Relaxed) {
-            push(Input::Dropped(d.as_ref().map(read).unwrap_or_default()));
+            push_from(self.window, Input::Dropped(d.as_ref().map(read).unwrap_or_default()));
         }
         Ok(())
     }
@@ -159,9 +161,16 @@ impl IDropTarget_Impl for Target_Impl {
 
 /// Lets things be dropped on this window, on the thread that owns it.
 pub fn accept(h: HWND) {
-    let target: IDropTarget = Target { fits: AtomicBool::new(false) }.into();
+    let target: IDropTarget = Target { fits: AtomicBool::new(false), window: h.0 as isize }.into();
     if let Err(e) = unsafe { RegisterDragDrop(h, &target) } {
         record::log(&format!("shelf: {e}"));
+    }
+}
+
+/// Before the window goes.
+pub fn refuse(h: HWND) {
+    unsafe {
+        let _ = RevokeDragDrop(h);
     }
 }
 
@@ -237,8 +246,8 @@ mod tests {
     #[test]
     fn takes_what_is_dropped() {
         unsafe { OleInitialize(None) }.unwrap();
-        let came = || crate::INPUT.with(|q| std::mem::take(&mut *q.borrow_mut()));
-        let target: IDropTarget = Target { fits: AtomicBool::new(false) }.into();
+        let came = || crate::INPUT.with(|q| std::mem::take(&mut *q.borrow_mut())).into_iter().map(|i| i.1).collect::<Vec<_>>();
+        let target: IDropTarget = Target { fits: AtomicBool::new(false), window: 0 }.into();
         let (d, at, keys) = (pack(&[Thing::Text("hi".into())]).unwrap(), POINTL::default(), MODIFIERKEYS_FLAGS(1));
         let mut effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
         unsafe { target.DragEnter(&d, keys, at, &mut effect) }.unwrap();

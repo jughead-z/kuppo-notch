@@ -149,9 +149,13 @@ enum Input {
     Display,
     Quit,
 }
-thread_local!(static INPUT: RefCell<Vec<Input>> = const { RefCell::new(Vec::new()) });
+thread_local!(static INPUT: RefCell<Vec<(isize, Input)>> = const { RefCell::new(Vec::new()) });
 fn push(i: Input) {
-    INPUT.with(|q| q.borrow_mut().push(i));
+    push_from(0, i);
+}
+/// With the window it came to, which tells on which screen something happened.
+fn push_from(window: isize, i: Input) {
+    INPUT.with(|q| q.borrow_mut().push((window, i)));
 }
 
 /// Surface size in DIPs: the open notch plus room for its glow and spring overshoot.
@@ -238,13 +242,165 @@ struct Alert {
     until: Instant,
 }
 
-struct App {
+/// The notch on one screen: its windows, what is going on there, and how it looks right now.
+struct Place {
+    /// The screen it hangs on, in pixels.
+    area: RECT,
     view: HWND,
     hit: HWND,
     hit_rect: RECT,
     r: Renderer,
     scale: f32,
     origin: (i32, i32),
+    /// Something hangs over the notch, and how much of that shows.
+    landing: bool,
+    f_land: f32,
+    /// How much the words of the song show.
+    f_words: f32,
+
+    open: bool,
+    game: bool,
+    /// The app in front has something under the notch, such as browser tabs.
+    covered: bool,
+    under: taskbar::Cover,
+    edge: taskbar::Edge,
+    shown: bool,
+    hover: Option<(f32, f32)>,
+
+    w: Spring,
+    h: Spring,
+    rad: Spring,
+    // Fades, 0 to 1.
+    f_open: f32,
+    f_music: f32,
+    f_song: f32,
+    f_warn: f32,
+    f_game: f32,
+    f_badge: f32,
+    f_tuck: f32,
+    f_volume: f32,
+    f_message: f32,
+    /// The pointer is on the song's progress, or moves it.
+    f_seek: f32,
+    /// Where Kuppo is: from the left, size, how visible.
+    spot: (f32, f32, f32),
+}
+
+impl Place {
+    fn new((view, hit): (HWND, HWND), area: RECT) -> Result<Self> {
+        let (scale, origin) = place_view(view, area);
+        Ok(Self {
+            area,
+            view,
+            hit,
+            hit_rect: RECT::default(),
+            r: new_renderer(view, scale)?,
+            scale,
+            origin,
+            landing: false,
+            f_land: 0.,
+            f_words: 0.,
+            open: false,
+            game: system::fullscreen_on(area),
+            covered: false,
+            under: Default::default(),
+            edge: taskbar::Edge::default(),
+            shown: true,
+            hover: None,
+            w: Spring { x: 40., v: 0. },
+            h: Spring { x: 0., v: 0. },
+            rad: Spring { x: 8., v: 0. },
+            f_open: 0.,
+            f_music: 0.,
+            f_song: 0.,
+            f_warn: 0.,
+            f_game: 0.,
+            f_badge: 0.,
+            f_tuck: 0.,
+            f_volume: 0.,
+            f_message: 0.,
+            f_seek: 0.,
+            spot: (18., 0.9, 0.),
+        })
+    }
+    /// Onto this screen, with a new surface.
+    fn settle_on(&mut self, area: RECT) -> Result<()> {
+        self.area = area;
+        (self.scale, self.origin) = place_view(self.view, area);
+        self.r.release();
+        self.r = new_renderer(self.view, self.scale)?;
+        (self.hit_rect, self.shown) = (RECT::default(), true);
+        Ok(())
+    }
+    /// Its screen is gone, or isn't wanted any more.
+    fn close(mut self) {
+        self.r.release();
+        shelf::refuse(self.hit);
+        for h in [self.view, self.hit] {
+            unsafe {
+                let _ = DestroyWindow(h);
+            }
+        }
+    }
+}
+
+/// All of them, for what each has to know.
+fn each<'a>(at: &'a mut Place, others: &'a mut [Place]) -> impl Iterator<Item = &'a mut Place> {
+    std::iter::once(at).chain(others)
+}
+
+/// The screens the user wants the notch on, out of all of them. One that is unplugged leaves the main one.
+fn chosen_screens(choice: &str, all: &[RECT]) -> Vec<RECT> {
+    if choice == EVERY {
+        return all.to_vec();
+    }
+    let one = choice.parse::<usize>().ok().and_then(|i| all.get(i));
+    vec![*one.unwrap_or(&all[0])]
+}
+/// What the setting says for every screen. Otherwise it is the screen's number, 0 for the main one.
+const EVERY: &str = "every";
+const SCREENS: &str = "NotchScreens";
+/// The menu's part about it.
+fn screen_items(choice: &str, all: &[RECT]) -> Vec<menu::Item> {
+    use menu::{item, note};
+    let main = choice != EVERY && choice.parse::<usize>().ok().is_none_or(|i| i == 0 || i >= all.len());
+    let mut items = vec![note("Show the notch on")];
+    items.extend(all.iter().take(40).enumerate().map(|(i, r)| {
+        let name = if i == 0 { "Main screen".into() } else if all.len() == 2 { "Other screen".into() } else { format!("Screen {}", i + 1) };
+        let size = format!("{} \u{D7} {}", r.right - r.left, r.bottom - r.top);
+        item(600 + i, "", name).hint(&size).pick(if i == 0 { main } else { choice == i.to_string() })
+    }));
+    items.extend([
+        item(650, "", "Every screen").pick(choice == EVERY).grey(all.len() < 2),
+        note(if all.len() < 2 { "Connect another screen to choose" } else { "It opens on the one where you click it" }),
+    ]);
+    items
+}
+fn screen_choice() -> String {
+    system::text_setting(SCREENS).unwrap_or_default()
+}
+
+/// Two windows for a notch: one that shows it, and one on top that is invisible but receives clicks.
+fn make_windows() -> Result<(HWND, HWND)> {
+    unsafe {
+        let inst: HINSTANCE = GetModuleHandleW(None)?.into();
+        let ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED;
+        let make = |ex, name| CreateWindowExW(ex, w!("NotchWindow"), name, WS_POPUP, 0, 0, 1, 1, None, None, Some(inst), None);
+        let view = make(ex | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP, w!("Notch"))?;
+        SetLayeredWindowAttributes(view, COLORREF(0), 255, LWA_ALPHA)?;
+        let hit = make(ex, w!("Notch input"))?;
+        SetLayeredWindowAttributes(hit, COLORREF(0), 1, LWA_ALPHA)?;
+        Ok((view, hit))
+    }
+}
+
+struct App {
+    /// The notch being used; the only one that can be open.
+    at: Place,
+    /// Those on other screens, closed.
+    others: Vec<Place>,
+    /// The window that stays for as long as Notch runs, for shortcuts and messages.
+    base: HWND,
     commands: mpsc::Sender<Command>,
     panel: Panel,
     /// The window to give the keyboard back to after typing.
@@ -264,11 +420,6 @@ struct App {
     copy_pictures: std::collections::HashSet<String>,
     /// The same for files on the shelf.
     shelf_pictures: std::collections::HashSet<String>,
-    /// Something hangs over the notch, how much of that shows, and where the pointer took hold of a thing.
-    landing: bool,
-    f_land: f32,
-    /// How much the words of the song show, and which line since how many seconds.
-    f_words: f32,
     line: (Option<usize>, f32),
     grabbed_at: (i32, i32),
     /// The last input Windows knows of, where the pointer was, and how often only the first changed.
@@ -279,19 +430,11 @@ struct App {
     heard: u32,
     /// When the last clip was saved.
     saved: Option<Instant>,
-
-    open: bool,
-    game: bool,
-    /// The app in front has something under the notch, such as browser tabs.
-    covered: bool,
-    under: taskbar::Cover,
-    edge: taskbar::Edge,
     /// The user wants nothing on screen during games.
     hides: bool,
-    shown: bool,
-    hover: Option<(f32, f32)>,
     track: Option<Track>,
     cover: Option<Cover>,
+    laptop: Option<Battery>,
     headset: Option<Slot>,
     mouse: Option<Slot>,
     queue: VecDeque<(String, Kind)>,
@@ -305,22 +448,6 @@ struct App {
     last_title: String,
     time: String,
     date: String,
-
-    w: Spring,
-    h: Spring,
-    rad: Spring,
-    // Fades, 0 to 1.
-    f_open: f32,
-    f_music: f32,
-    f_song: f32,
-    f_warn: f32,
-    f_game: f32,
-    f_badge: f32,
-    f_tuck: f32,
-    f_volume: f32,
-    f_message: f32,
-    /// The pointer is on the song's progress, or moves it.
-    f_seek: f32,
     /// The volume that was just set, and until when it shows.
     volume: Option<(f32, bool, Instant)>,
     /// The volume as drawn, on its way to the new one.
@@ -341,12 +468,52 @@ struct App {
     /// Kuppo, whether the user wants him, and where he is: from the left, size, how visible.
     kuppo: kuppo::Kuppo,
     has_kuppo: bool,
-    spot: (f32, f32, f32),
     accent: Rgb,
     start: Instant,
 }
 
 impl App {
+    fn places(&self) -> impl Iterator<Item = &Place> {
+        std::iter::once(&self.at).chain(&self.others)
+    }
+    /// Does something for the notch on each screen. True when it was for any.
+    fn on_each(&mut self, mut what: impl FnMut(&mut Self) -> bool) -> bool {
+        let mut any = what(self);
+        for i in 0..self.others.len() {
+            std::mem::swap(&mut self.at, &mut self.others[i]);
+            any |= what(self);
+            std::mem::swap(&mut self.at, &mut self.others[i]);
+        }
+        any
+    }
+    /// Goes on with the notch this is true for, if there is one.
+    fn turn_to(&mut self, wanted: impl Fn(&Place) -> bool) {
+        if !wanted(&self.at) && let Some(p) = self.others.iter_mut().find(|p| wanted(p)) {
+            std::mem::swap(&mut self.at, p);
+        }
+    }
+    /// Input for the notch on the screen it came from. Shortcuts open the one where the pointer is.
+    fn take(&mut self, window: isize, i: Input) {
+        if matches!(i, Input::Hotkey | Input::CopiesKey | Input::PickColour | Input::Calendar) {
+            let p = taskbar::pointer().0;
+            if !self.at.open {
+                self.turn_to(|at| unsafe { PtInRect(&at.area, p) }.as_bool());
+            }
+        } else {
+            self.turn_to(|at| at.hit.0 as isize == window);
+        }
+        self.input(i);
+        // Whatever else happens is about the open one.
+        self.turn_to(|at| at.open);
+    }
+    /// Something covers a whole screen that has a notch.
+    fn in_game(&self) -> bool {
+        self.places().any(|p| p.game)
+    }
+    fn all_hidden(&self) -> bool {
+        self.hides && !self.at.open && self.places().all(|p| p.game)
+    }
+
     fn playing(&self) -> bool {
         self.track.as_ref().is_some_and(|t| t.playing)
     }
@@ -367,16 +534,16 @@ impl App {
     }
     /// How wide the notch must be for them. Very long lines move past instead.
     fn sung_room(&self, words: &str) -> f32 {
-        (self.r.width(words, Font::Time) + 2.).clamp(70., 270.)
+        (self.at.r.width(words, Font::Time) + 2.).clamp(70., 270.)
     }
 
     /// The volume shows now; anything there is to say goes first.
     fn tells_volume(&self) -> bool {
-        self.volume.is_some() && self.alert.is_none() && !self.landing && !self.open && !self.game
+        self.volume.is_some() && self.alert.is_none() && !self.at.landing && !self.at.open && !self.at.game
     }
     /// Where on the song's progress this is, in seconds.
     fn progress_at(&self, (x, y): (f32, f32)) -> Option<f64> {
-        let t = self.track.as_ref().filter(|t| self.open && t.seeks)?;
+        let t = self.track.as_ref().filter(|t| self.at.open && t.seeks)?;
         let on = (y - PROGRESS.1).abs() <= 9. && (PROGRESS.0 - 6. ..=PROGRESS.0 + PROGRESS.2 + 6.).contains(&x);
         on.then(|| self.seconds(t, x))
     }
@@ -403,7 +570,7 @@ impl App {
         let due = events::due(store::now());
         for (title, left, at) in &due {
             // Hidden in a game it is read later, when "in 10 min" isn't true any more.
-            let text = if self.game { at.clone() } else { format!("{left}  \u{B7}  {at}") };
+            let text = if self.in_game() { at.clone() } else { format!("{left}  \u{B7}  {at}") };
             self.messages.push_back(messages::Message { open: REMINDER.into(), app: "Calendar".into(), title: title.clone(), text, count: 1, heard: true, ..Default::default() });
         }
         if !due.is_empty() {
@@ -412,10 +579,10 @@ impl App {
         !due.is_empty()
     }
     fn lands(&self) -> bool {
-        self.landing && !self.open && !self.game
+        self.at.landing && !self.at.open && !self.at.game
     }
     fn tells_message(&self) -> bool {
-        !self.open && !self.lands() && self.alert.as_ref().is_some_and(|a| a.kind == Kind::Message)
+        !self.at.open && !self.lands() && self.alert.as_ref().is_some_and(|a| a.kind == Kind::Message)
     }
     /// Shows a message, or puts a newer one from the same app in its place.
     fn show_message(&mut self, mut m: messages::Message, since: Instant) {
@@ -424,11 +591,11 @@ impl App {
             messages::ping();
         }
         if let Some(px) = &m.icon {
-            self.r.add_image(MESSAGE_ICON, px, taskbar::ICON);
+            each(&mut self.at, &mut self.others).for_each(|p| p.r.add_image(MESSAGE_ICON, px, taskbar::ICON));
         } else {
-            self.r.remove_image(MESSAGE_ICON);
+            each(&mut self.at, &mut self.others).for_each(|p| p.r.remove_image(MESSAGE_ICON));
         }
-        if m.whole && self.r.tall(&m.text, MESSAGE.0 - 78.) > WORDS {
+        if m.whole && self.at.r.tall(&m.text, MESSAGE.0 - 78.) > WORDS {
             ask::too_long(&m.app, &mut m.text, &mut m.buttons);
         }
         self.asks = (!m.buttons.is_empty()).then(|| self.lay_buttons(&m));
@@ -440,10 +607,10 @@ impl App {
     fn lay_buttons(&self, m: &messages::Message) -> (f32, Vec<Rect>, f32) {
         let side = if self.has_kuppo { 38. } else { 0. };
         let (left, right) = (side + 60., side + MESSAGE.0 - 16.);
-        let words = if m.text.is_empty() { 0. } else { self.r.tall(&m.text, MESSAGE.0 - 78.).min(WORDS) };
+        let words = if m.text.is_empty() { 0. } else { self.at.r.tall(&m.text, MESSAGE.0 - 78.).min(WORDS) };
         let (mut x, mut y, mut out) = (left, 33. + words + 9., vec![]);
         for b in &m.buttons {
-            let w = (self.r.width(&b.label, Font::Time) + 28.).clamp(58., right - left);
+            let w = (self.at.r.width(&b.label, Font::Time) + 28.).clamp(58., right - left);
             if x > left && x + w > right {
                 (x, y) = (left, y + PRESS + 6.);
             }
@@ -467,44 +634,44 @@ impl App {
 
     /// Out of sight for a game; clips, their shortcut and their sound go on.
     fn hidden(&self) -> bool {
-        self.game && self.hides && !self.open
+        self.at.game && self.hides && !self.at.open
     }
     /// Drawn back to a thin line, so that what is under the notch can be seen and clicked.
     fn tucked(&self) -> bool {
-        self.covered && !self.game && !self.open && !self.landing && self.alert.is_none() && self.volume.is_none() && !self.edge.is_out() && !self.panel.picking
+        self.at.covered && !self.at.game && !self.at.open && !self.at.landing && self.alert.is_none() && self.volume.is_none() && !self.at.edge.is_out() && !self.panel.picking
     }
     /// Looks at what is under the notch. True when that changed.
     fn check_cover(&mut self) -> bool {
-        let old = self.covered;
-        let half = (90. * self.scale) as i32;
-        let middle = self.origin.0 + (SURFACE.0 / 2. * self.scale) as i32;
-        let r = RECT { left: middle - half, top: self.origin.1, right: middle + half, bottom: self.origin.1 + (28. * self.scale) as i32 };
+        let old = self.at.covered;
+        let half = (90. * self.at.scale) as i32;
+        let middle = self.at.origin.0 + (SURFACE.0 / 2. * self.at.scale) as i32;
+        let r = RECT { left: middle - half, top: self.at.origin.1, right: middle + half, bottom: self.at.origin.1 + (28. * self.at.scale) as i32 };
         if system::setting("NotchTuck") {
             // Only Chrome has its tabs right there; over every other app the notch stays.
             let covered = taskbar::front_covers(r).map(|c| c && taskbar::front_is("chrome.exe"));
-            self.under.see(covered, Instant::now());
+            self.at.under.see(covered, Instant::now());
         } else {
-            self.under = Default::default();
+            self.at.under = Default::default();
         }
-        self.covered = self.under.on();
-        if !self.covered {
-            self.edge.reset();
+        self.at.covered = self.at.under.on();
+        if !self.at.covered {
+            self.at.edge.reset();
         }
-        old != self.covered
+        old != self.at.covered
     }
     /// Brings the notch out while the pointer rests on the thin line. True when that changed.
     fn watch_edge(&mut self) -> bool {
-        if self.under.unsure() && self.check_cover() {
+        if self.at.under.unsure() && self.check_cover() {
             return true;
         }
-        if !self.covered || self.game || self.open {
+        if !self.at.covered || self.at.game || self.at.open {
             return false;
         }
         let (p, held) = taskbar::pointer();
-        let off = (p.x - self.origin.0) as f32 / self.scale - SURFACE.0 / 2.;
-        let at_edge = p.y <= self.origin.1 && off.abs() < 70.;
-        let inside = p.y < self.origin.1 + (40. * self.scale) as i32 && off.abs() < 100.;
-        self.edge.watch(at_edge, inside, held, Duration::from_millis(300), Instant::now())
+        let off = (p.x - self.at.origin.0) as f32 / self.at.scale - SURFACE.0 / 2.;
+        let at_edge = p.y <= self.at.origin.1 && off.abs() < 70.;
+        let inside = p.y < self.at.origin.1 + (40. * self.at.scale) as i32 && off.abs() < 100.;
+        self.at.edge.watch(at_edge, inside, held, Duration::from_millis(300), Instant::now())
     }
 
     /// Resting width, height and corner radius for the current state.
@@ -515,7 +682,7 @@ impl App {
         if self.tucked() {
             return (90., 0., 4.);
         }
-        if self.open {
+        if self.at.open {
             return (380., self.panel_top() + self.panel.height() + STATUS, 28.);
         }
         if self.lands() {
@@ -530,22 +697,22 @@ impl App {
         if self.tells_volume() {
             return (216., 34., 15.);
         }
-        if self.game {
+        if self.at.game {
             return (58., 18., 8.);
         }
         let timing = self.panel.badge().is_some();
         let more = if self.has_kuppo { 26. } else { 0. };
         let (w, h) = if let Some((words, ..)) = self.sung() { (82. + self.sung_room(words), 32.) } else if self.playing() { (176., 32.) } else if timing { (112., 30.) } else { (92., 28.) };
-        if self.hover.is_some() { (w + more + 8., h + 3., 14.) } else { (w + more, h, 13.) }
+        if self.at.hover.is_some() { (w + more + 8., h + 3., 14.) } else { (w + more, h, 13.) }
     }
 
     /// Where Kuppo belongs now: from the left edge, his size, and whether he shows.
     fn kuppo_spot(&self) -> (f32, f32, f32) {
-        let old = (self.spot.0, self.spot.1, 0.);
+        let old = (self.at.spot.0, self.at.spot.1, 0.);
         if !self.has_kuppo || self.tucked() || self.hidden() {
             return old;
         }
-        if self.open {
+        if self.at.open {
             return if self.track.is_some() { old } else { (40., 1.55, 1.) };
         }
         if self.lands() {
@@ -555,7 +722,7 @@ impl App {
             Some(Kind::Message) => (28., 1.35, 1.),
             Some(Kind::Song) => old,
             Some(_) => (24., 1.05, 1.),
-            None if self.game || self.tells_volume() => old,
+            None if self.at.game || self.tells_volume() => old,
             None if self.playing() => (47., 0.95, 1.),
             None => (22., 0.95, 1.),
         }
@@ -572,17 +739,17 @@ impl App {
     }
     /// He looks at the pointer, wherever it is. `True` when that takes new frames.
     fn kuppo_thinks(&mut self) -> bool {
-        if self.spot.2 < 0.5 {
+        if self.at.spot.2 < 0.5 {
             return false;
         }
         let p = taskbar::pointer().0;
-        let left = self.origin.0 as f32 + (SURFACE.0 - self.w.x) / 2. * self.scale;
-        self.kuppo.look_at((p.x as f32 - left) / self.scale - self.spot.0, (p.y - self.origin.1) as f32 / self.scale - self.h.x.min(80.) / 2.);
+        let left = self.at.origin.0 as f32 + (SURFACE.0 - self.at.w.x) / 2. * self.at.scale;
+        self.kuppo.look_at((p.x as f32 - left) / self.at.scale - self.at.spot.0, (p.y - self.at.origin.1) as f32 / self.at.scale - self.at.h.x.min(80.) / 2.);
         self.kuppo.think(Instant::now())
     }
     /// Whether someone could be typing right now, with Kuppo there to join in.
     fn may_type(&self) -> bool {
-        self.spot.2 >= 0.5 && system::idle_seconds() < 10
+        self.places().any(|p| p.spot.2 >= 0.5) && system::idle_seconds() < 10
     }
     /// Something was used a few times and the pointer stayed where it is: most likely the keyboard.
     /// This never learns which keys, only that Windows' clock of the last input went on.
@@ -614,7 +781,7 @@ impl App {
                 self.panel.save();
             }
         }
-        agents::SEEN.store(self.open && self.panel.page == panel::Page::Agents, Ordering::Relaxed);
+        agents::SEEN.store(self.at.open && self.panel.page == panel::Page::Agents, Ordering::Relaxed);
         agents::WATCH.store(self.panel.shows(panel::Page::Agents), Ordering::Relaxed);
         (self.panel.kuppo, self.kuppo.wears) = (self.has_kuppo, self.panel.store.together.wears);
     }
@@ -645,7 +812,7 @@ impl App {
         if let Some(what) = self.panel.paste.take()
             && copies::give(&what)
         {
-            copies::press_paste(self.hit.0 as isize);
+            copies::press_paste(self.at.hit.0 as isize);
         }
     }
     /// Starts or stops the clipboard list, and gives the renderer the pictures in it.
@@ -655,9 +822,9 @@ impl App {
             self.watch = if on { copies::watch(self.tx.clone()) } else { None };
             unsafe {
                 if self.watch.is_some() {
-                    self.copies_shortcut = RegisterHotKey(Some(self.view), 3, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_X.0 as u32).is_ok();
+                    self.copies_shortcut = RegisterHotKey(Some(self.base), 3, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_X.0 as u32).is_ok();
                 } else if std::mem::take(&mut self.copies_shortcut) {
-                    let _ = UnregisterHotKey(Some(self.view), 3);
+                    let _ = UnregisterHotKey(Some(self.at.view), 3);
                 }
             }
         }
@@ -666,13 +833,13 @@ impl App {
             if let copies::What::Picture { small, .. } = &i.what {
                 let name = i.picture();
                 if !self.copy_pictures.contains(&name) {
-                    self.r.add_image(&name, small, copies::SMALL);
+                    each(&mut self.at, &mut self.others).for_each(|p| p.r.add_image(&name, small, copies::SMALL));
                 }
                 now.insert(name);
             }
         }
         for old in self.copy_pictures.difference(&now) {
-            self.r.remove_image(old);
+            each(&mut self.at, &mut self.others).for_each(|p| p.r.remove_image(old));
         }
         self.copy_pictures = now;
     }
@@ -687,13 +854,13 @@ impl App {
                 if self.shelf_pictures.contains(&name) {
                     now.insert(name);
                 } else if let Some(px) = taskbar::icon(p) {
-                    self.r.add_image(&name, &px, taskbar::ICON);
+                    each(&mut self.at, &mut self.others).for_each(|p| p.r.add_image(&name, &px, taskbar::ICON));
                     now.insert(name);
                 }
             }
         }
         for old in self.shelf_pictures.difference(&now) {
-            self.r.remove_image(old);
+            each(&mut self.at, &mut self.others).for_each(|p| p.r.remove_image(old));
         }
         self.shelf_pictures = now;
     }
@@ -713,12 +880,12 @@ impl App {
             let _ = self.draw();
             std::thread::sleep(Duration::from_millis(5));
         }
-        if shelf::drag(self.hit, &things) {
+        if shelf::drag(self.at.hit, &things) {
             self.panel.taken(&things);
             self.follow_shelf();
             self.kuppo.poke();
         }
-        self.hover = None;
+        self.at.hover = None;
     }
 
     fn panel_top(&self) -> f32 {
@@ -730,12 +897,12 @@ impl App {
         unsafe {
             if self.panel.typing() {
                 let front = GetForegroundWindow();
-                if front != self.hit {
+                if front != self.at.hit {
                     self.typed_over = Some(front);
-                    let _ = SetForegroundWindow(self.hit);
+                    let _ = SetForegroundWindow(self.at.hit);
                 }
             } else if let Some(h) = self.typed_over.take()
-                && GetForegroundWindow() == self.hit
+                && GetForegroundWindow() == self.at.hit
             {
                 let _ = SetForegroundWindow(h);
             }
@@ -743,11 +910,17 @@ impl App {
     }
 
     fn set_open(&mut self, open: bool) {
-        if self.open == open {
+        if self.at.open == open {
             return;
         }
-        self.open = open;
-        self.hover = None;
+        // Only one is open at a time.
+        if open && let Some(i) = self.others.iter().position(|p| p.open) {
+            std::mem::swap(&mut self.at, &mut self.others[i]);
+            self.set_open(false);
+            std::mem::swap(&mut self.at, &mut self.others[i]);
+        }
+        self.at.open = open;
+        self.at.hover = None;
         self.stop_seeking();
         if open { self.panel.opened() } else { self.panel.closed() }
         self.update_keyboard();
@@ -756,7 +929,7 @@ impl App {
             usUsagePage: 1,
             usUsage: 2,
             dwFlags: if open { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
-            hwndTarget: if open { self.view } else { HWND::default() },
+            hwndTarget: if open { self.base } else { HWND::default() },
         };
         unsafe {
             let _ = RegisterRawInputDevices(&[d], size_of::<RAWINPUTDEVICE>() as u32);
@@ -764,40 +937,41 @@ impl App {
     }
 
     /// Keeps the invisible click window exactly over the notch, and out of the way in games.
-    fn place_hit(&mut self) {
+    /// Picking a colour takes the whole desktop, for which one window (`used`) is enough.
+    fn place_hit(&mut self, used: bool) {
         let (w, h, _) = self.target();
-        let s = self.scale;
-        let show = self.open || !(self.game || self.tucked()) || self.panel.picking;
-        let r = if self.panel.picking {
+        let s = self.at.scale;
+        let show = if self.panel.picking { used } else { self.at.open || !(self.at.game || self.tucked()) };
+        let r = if self.panel.picking && used {
             // Everything becomes clickable for one click.
             unsafe {
                 let [x, y, w, h] = [SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN].map(|m| GetSystemMetrics(m));
                 RECT { left: x, top: y, right: x + w, bottom: y + h }
             }
         } else if show {
-            let x = self.origin.0 + ((SURFACE.0 - w) / 2. * s) as i32;
-            let y = self.origin.1;
+            let x = self.at.origin.0 + ((SURFACE.0 - w) / 2. * s) as i32;
+            let y = self.at.origin.1;
             RECT { left: x, top: y, right: x + (w * s) as i32, bottom: y + (h * s) as i32 }
         } else {
             RECT::default()
         };
-        if r == self.hit_rect {
+        if r == self.at.hit_rect {
             return;
         }
-        self.hit_rect = r;
+        self.at.hit_rect = r;
         let flags = SWP_NOACTIVATE | if show { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
         unsafe {
             let (w, h) = (r.right - r.left, r.bottom - r.top);
-            let _ = SetWindowPos(self.hit, Some(HWND_TOPMOST), r.left, r.top, w, h, flags);
+            let _ = SetWindowPos(self.at.hit, Some(HWND_TOPMOST), r.left, r.top, w, h, flags);
         }
     }
 
     fn local(&self, x: i32, y: i32) -> (f32, f32) {
-        (x as f32 / self.scale, y as f32 / self.scale)
+        (x as f32 / self.at.scale, y as f32 / self.at.scale)
     }
 
     fn button_at(&self, (x, y): (f32, f32)) -> Option<usize> {
-        if !self.open || self.track.is_none() {
+        if !self.at.open || self.track.is_none() {
             return None;
         }
         BUTTONS.iter().position(|b| (x - b.0).hypot(y - CONTROLS_Y) <= 21.)
@@ -810,10 +984,10 @@ impl App {
                 unsafe {
                     let _ = GetCursorPos(&mut p);
                     // Our own window must not tint the pixel.
-                    let _ = ShowWindow(self.hit, SW_HIDE);
+                    let _ = ShowWindow(self.at.hit, SW_HIDE);
                 }
                 self.panel.picked(tools::colour_at(p));
-                self.hit_rect = RECT::default();
+                self.at.hit_rect = RECT::default();
                 self.set_open(true);
             }
             Input::Menu if self.panel.picking => self.panel.picked(None),
@@ -853,17 +1027,17 @@ impl App {
             }
             Input::Click(x, y) => {
                 let p = self.local(x, y);
-                if !self.open {
+                if !self.at.open {
                     self.kuppo.poke();
                     self.set_open(true);
-                } else if self.spot.2 > 0.5 && self.track.is_none() && (p.0 - self.spot.0).hypot(p.1 - 40.) < 20. {
+                } else if self.at.spot.2 > 0.5 && self.track.is_none() && (p.0 - self.at.spot.0).hypot(p.1 - 40.) < 20. {
                     self.kuppo.poke();
                     self.panel.set_shown(panel::Page::Wardrobe, true);
                     self.panel.act(panel::Act::Go(panel::Page::Wardrobe));
                     self.after_panel();
                 } else if let Some(s) = self.progress_at(self.local(x, y)) {
                     self.seek = Some(s);
-                    unsafe { SetCapture(self.hit) };
+                    unsafe { SetCapture(self.at.hit) };
                 } else if let Some(b) = self.button_at(self.local(x, y)) {
                     let _ = self.commands.send(BUTTONS[b].1);
                     self.pressed = (b, 1.);
@@ -880,7 +1054,7 @@ impl App {
                     self.follow_lyrics();
                     if self.panel.grab.is_some() {
                         self.grabbed_at = (x, y);
-                        unsafe { SetCapture(self.hit) };
+                        unsafe { SetCapture(self.at.hit) };
                     }
                 }
             }
@@ -893,7 +1067,7 @@ impl App {
                     self.after_panel();
                 }
             }
-            Input::Landing(on) => self.landing = on,
+            Input::Landing(on) => self.at.landing = on,
             Input::Dropped(things) => {
                 if let Some(text) = self.panel.hold(things) {
                     self.follow_shelf();
@@ -911,12 +1085,12 @@ impl App {
                 self.stop_seeking();
             }
             Input::Hotkey => {
-                self.set_open(!self.open);
+                self.set_open(!self.at.open);
                 self.check_game(true);
             }
             Input::ClipKey => self.clip(),
             Input::CopiesKey => {
-                let show = self.panel.go_to_copies(self.open);
+                let show = self.panel.go_to_copies(self.at.open);
                 self.set_open(show);
                 self.after_panel();
                 self.check_game(true);
@@ -933,7 +1107,7 @@ impl App {
                 self.open_calendar();
                 self.panel.add_link();
             }
-            Input::Wheel(by) if self.open => self.panel.wheel(by),
+            Input::Wheel(by) if self.at.open => self.panel.wheel(by),
             Input::Wheel(_) => {}
             Input::Key(k) => {
                 if !self.panel.key(k) && k == Key::Escape {
@@ -950,7 +1124,7 @@ impl App {
             Input::PressAnywhere => {
                 let mut p = POINT::default();
                 let inside = unsafe {
-                    GetCursorPos(&mut p).is_ok() && PtInRect(&self.hit_rect, p).as_bool()
+                    GetCursorPos(&mut p).is_ok() && PtInRect(&self.at.hit_rect, p).as_bool()
                 };
                 if !inside {
                     self.set_open(false);
@@ -960,32 +1134,32 @@ impl App {
                 SetCursor(LoadCursorW(None, IDC_CROSS).ok());
             },
             Input::Move(x, y) if self.panel.grab.is_some() => {
-                if (x - self.grabbed_at.0).abs().max((y - self.grabbed_at.1).abs()) as f32 > 5. * self.scale
+                if (x - self.grabbed_at.0).abs().max((y - self.grabbed_at.1).abs()) as f32 > 5. * self.at.scale
                     && let Some(a) = self.panel.grab.take()
                 {
                     self.drag_out(a);
                 }
             }
             Input::Move(x, y) => {
-                self.hover = Some(self.local(x, y));
+                self.at.hover = Some(self.local(x, y));
                 if self.seek.is_some() {
                     self.seek = self.track.as_ref().map(|t| self.seconds(t, self.local(x, y).0));
                 }
                 let mut t = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                     dwFlags: TME_LEAVE,
-                    hwndTrack: self.hit,
+                    hwndTrack: self.at.hit,
                     dwHoverTime: 0,
                 };
                 unsafe {
                     let _ = TrackMouseEvent(&mut t);
                 }
             }
-            Input::Leave => self.hover = None,
+            Input::Leave => self.at.hover = None,
             Input::Menu => self.menu(),
             Input::Foreground => {
                 self.check_game(true);
-                self.check_cover();
+                self.on_each(Self::check_cover);
             }
             Input::Display => {
                 let _ = self.rebuild();
@@ -1049,7 +1223,9 @@ impl App {
         ]);
         hear.extend(outs.iter().take(98).enumerate().map(|(i, d)| item(302 + i, "", d.name.clone()).pick(out.as_ref() == Some(&d.id))));
         let widgets = panel::pages().enumerate().map(|(i, p)| item(500 + i, "", p.name()).switch(self.panel.shows(p))).collect();
-        let screen = vec![
+        let mut screen = screen_items(&screen_choice(), &system::screens());
+        screen.extend([
+            line(),
             item(15, "\u{E73F}", "Tuck away in Chrome").switch(system::setting("NotchTuck")),
             item(22, "\u{E76E}", "Kuppo lives here").switch(self.has_kuppo),
             item(26, "\u{E765}", "Kuppo types along with you").switch(system::setting("KuppoTypes")).grey(!self.has_kuppo),
@@ -1062,7 +1238,7 @@ impl App {
             line(),
             item(30, "\u{E895}", "Tell me about new versions").switch(system::setting("Updates")),
             note("Asks GitHub a few times a day. Nothing about you goes along"),
-        ];
+        ]);
         let told = messages::ON.load(Ordering::Relaxed);
         let news = vec![
             item(17, "\u{EA8F}", "Show new messages in the notch").switch(told),
@@ -1111,7 +1287,7 @@ impl App {
                 return false;
             }
             3 => {
-                self.set_open(!self.open);
+                self.set_open(!self.at.open);
                 return false;
             }
             4 => {
@@ -1160,7 +1336,7 @@ impl App {
             }
             15 => {
                 system::set_setting("NotchTuck", !system::setting("NotchTuck"));
-                self.check_cover();
+                self.on_each(Self::check_cover);
             }
             16 => {
                 self.hides = !self.hides;
@@ -1227,6 +1403,12 @@ impl App {
             }
             400 | 401 => record::set_everything(id == 401),
             410 | 411 => voice::set_relaxed(id == 411),
+            600..=650 => {
+                let to = if id == 650 { EVERY.into() } else { (id - 600).to_string() };
+                system::set_text_setting(SCREENS, &to);
+                push(Input::Display);
+                return false;
+            }
             500..600 => {
                 if let Some(p) = panel::pages().nth(id - 500) {
                     self.panel.set_shown(p, !self.panel.shows(p));
@@ -1239,28 +1421,51 @@ impl App {
     }
 
     fn check_game(&mut self, raise: bool) {
-        self.game = system::fullscreen();
-        switch::game(self.game);
-        // Games may put themselves on top at any time, so keep reclaiming the spot.
-        if raise || self.game {
-            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-            for h in [self.view, self.hit] {
-                unsafe {
-                    let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+        switch::game(system::fullscreen());
+        for p in each(&mut self.at, &mut self.others) {
+            p.game = system::fullscreen_on(p.area);
+            // Games may put themselves on top at any time, so keep reclaiming the spot.
+            if raise || p.game {
+                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                for h in [p.view, p.hit] {
+                    unsafe {
+                        let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+                    }
                 }
             }
         }
     }
 
+    /// Puts a notch on every screen that should have one, and makes all surfaces anew.
     fn rebuild(&mut self) -> Result<()> {
-        (self.scale, self.origin) = place_view(self.view);
-        self.r.release();
-        self.r = new_renderer(self.view, self.scale)?;
-        self.r.set_cover(self.cover.as_ref().map(|c| &c.pixels[..]))?;
-        if let Some(px) = self.message.as_ref().and_then(|m| m.icon.as_ref()) {
-            self.r.add_image(MESSAGE_ICON, px, taskbar::ICON);
+        self.arrange(&chosen_screens(&screen_choice(), &system::screens()))
+    }
+    fn arrange(&mut self, screens: &[RECT]) -> Result<()> {
+        let base = self.base;
+        if self.at.view != base {
+            // This one may have to go.
+            self.set_open(false);
+            self.turn_to(|p| p.view == base);
         }
-        self.hit_rect = RECT::default();
+        self.at.settle_on(screens[0])?;
+        while self.others.len() + 1 > screens.len().max(1) {
+            self.others.pop().into_iter().for_each(Place::close);
+        }
+        for (i, s) in screens[1..].iter().enumerate() {
+            if let Some(p) = self.others.get_mut(i) {
+                p.settle_on(*s)?;
+            } else {
+                let p = Place::new(make_windows()?, *s)?;
+                shelf::accept(p.hit);
+                self.others.push(p);
+            }
+        }
+        for p in each(&mut self.at, &mut self.others) {
+            p.r.set_cover(self.cover.as_ref().map(|c| &c.pixels[..]))?;
+            if let Some(px) = self.message.as_ref().and_then(|m| m.icon.as_ref()) {
+                p.r.add_image(MESSAGE_ICON, px, taskbar::ICON);
+            }
+        }
         self.copy_pictures.clear();
         self.follow_copies();
         self.shelf_pictures.clear();
@@ -1277,7 +1482,7 @@ impl App {
                     && t.title != self.last_title
                 {
                     self.last_title = t.title.clone();
-                    if self.seen_first && !self.open && !self.game {
+                    if self.seen_first && !self.at.open && !self.in_game() {
                         let text = if t.artist.is_empty() {
                             t.title.clone()
                         } else {
@@ -1312,7 +1517,9 @@ impl App {
                 self.follow_lyrics();
             }
             Event::Cover(c) => {
-                let _ = self.r.set_cover(c.as_ref().map(|c| &c.pixels[..]));
+                for p in each(&mut self.at, &mut self.others) {
+                    let _ = p.r.set_cover(c.as_ref().map(|c| &c.pixels[..]));
+                }
                 self.cover = c;
                 self.pop = 1.;
             }
@@ -1331,7 +1538,7 @@ impl App {
                     None => ("Couldn't save the clip".into(), Kind::Warning),
                 };
                 // Hidden in a game, the sound is enough; what went wrong is still told afterwards.
-                if self.hidden() && done.is_some() {
+                if self.all_hidden() && done.is_some() {
                     return;
                 }
                 // Confirm right away, ahead of anything waiting.
@@ -1350,7 +1557,7 @@ impl App {
                     ask::leave(m.ask);
                     return;
                 }
-                if !self.game {
+                if !self.in_game() {
                     messages::ping();
                     m.heard = true;
                 }
@@ -1374,7 +1581,7 @@ impl App {
                     (m.title, m.text) = (m.app.clone(), "New notification".into());
                     m.buttons.clear();
                 }
-                if !self.game {
+                if !self.in_game() {
                     messages::ping();
                     m.heard = true;
                 }
@@ -1412,7 +1619,7 @@ impl App {
                 self.follow_copies();
             }
             Event::Volume(v, mute) => {
-                if self.volume.is_none() && self.f_volume < 0.05 {
+                if self.volume.is_none() && self.at.f_volume < 0.05 {
                     self.volume_at = v;
                 }
                 self.volume = Some((v, mute, Instant::now() + Duration::from_millis(1600)));
@@ -1428,6 +1635,12 @@ impl App {
         }
     }
 
+    /// Once a second. True when the laptop's battery changed.
+    fn check_battery(&mut self, now: Option<Battery>) -> bool {
+        self.warn("Laptop", self.laptop.map(Slot::Battery), now.map(Slot::Battery));
+        std::mem::replace(&mut self.laptop, now) != now
+    }
+
     fn warn(&mut self, name: &str, old: Option<Slot>, new: Option<Slot>) {
         let old = if let Some(Slot::Battery(b)) = old { Some(b) } else { None };
         if let Some(Slot::Battery(b)) = new && crossed_low(old, b) {
@@ -1440,64 +1653,39 @@ impl App {
         if self.alert.as_ref().is_some_and(|a| Instant::now() >= a.until) {
             self.alert = None;
         }
-        if self.alert.is_none() && !self.landing && !self.open && !self.hidden() && let Some((text, kind)) = self.queue.pop_front() {
+        if self.alert.is_none() && !self.places().any(|p| p.landing) && !self.at.open && !self.all_hidden() && let Some((text, kind)) = self.queue.pop_front() {
             let time = Duration::from_millis(if kind == Kind::Warning { 5000 } else { 2800 });
             if kind == Kind::Good {
                 self.flash = 1.;
             }
             self.alert = Some(Alert { text, kind, since: Instant::now(), until: Instant::now() + time });
         }
-        if self.game && self.tells_message() {
+        if self.in_game() && self.tells_message() {
             self.drop_alert();
         }
-        if self.alert.is_none() && !self.open && !self.game && self.queue.is_empty() && let Some(m) = self.messages.pop_front() {
+        if self.alert.is_none() && !self.at.open && !self.in_game() && self.queue.is_empty() && let Some(m) = self.messages.pop_front() {
             self.show_message(m, Instant::now());
         }
         // No hurry while someone is reading.
-        if self.hover.is_some() && self.tells_message() && let Some(a) = &mut self.alert {
+        if self.places().any(|p| p.hover.is_some()) && self.tells_message() && let Some(a) = &mut self.alert {
             a.until = a.until.max(Instant::now() + Duration::from_millis(1500));
         }
         if self.volume.is_some_and(|v| Instant::now() >= v.2) {
             self.volume = None;
         }
-        self.place_hit();
-
-        let (w, h, rad) = self.target();
-        // Opening bounces a little; closing settles without overshoot.
-        let (k, c) = if self.open { (260., 23.) } else { (320., 33.) };
-        let mut moving = self.w.step(w, k, c, dt);
-        moving |= self.h.step(h, k, c, dt);
-        moving |= self.rad.step(rad, k, c, dt);
-
-        let on = |b: bool| if b { 1. } else { 0. };
-        let song = self.alert.as_ref().is_some_and(|a| a.kind == Kind::Song);
-        let message = self.tells_message();
-        let warn = self.alert.is_some() && !song && !message;
-        let music = self.playing() && !self.game;
-        moving |= ease(&mut self.f_open, on(self.open), if self.open { 11. } else { 20. }, dt);
-        moving |= ease(&mut self.f_music, on(music), 12., dt);
-        moving |= ease(&mut self.f_song, on(song), 12., dt);
-        moving |= ease(&mut self.f_warn, on(warn), 12., dt);
         let line = self.sung().map(|s| s.2);
         self.line = if line == self.line.0 { (line, (self.line.1 + dt).min(1.)) } else { (line, 0.) };
         self.kuppo.sings = if line.is_some() { self.wave.iter().sum::<f32>() / self.wave.len() as f32 } else { 0. };
         self.panel.song_at = self.track.as_ref().map(|t| t.now());
-        moving |= ease(&mut self.f_words, on(line.is_some()), 14., dt);
-        let lands = on(self.lands());
-        moving |= ease(&mut self.f_land, lands, 14., dt);
-        moving |= ease(&mut self.f_message, on(message), 12., dt);
-        moving |= ease(&mut self.f_game, on(self.game), 12., dt);
-        moving |= ease(&mut self.f_badge, on(self.panel.badge().is_some()), 10., dt);
-        let tuck = on(self.tucked());
-        moving |= ease(&mut self.f_tuck, tuck, 14., dt);
-        let loud = on(self.tells_volume());
-        moving |= ease(&mut self.f_volume, loud, 14., dt);
-        let seeking = self.seek.is_some() || self.hover.is_some_and(|p| self.progress_at(p).is_some());
-        moving |= ease(&mut self.f_seek, on(seeking), 16., dt);
+        let (mut used, mut wave) = (true, false);
+        let mut moving = self.on_each(|a| {
+            wave |= a.playing() && !a.at.open && !a.at.game && !a.tucked();
+            a.step_place(std::mem::take(&mut used), dt)
+        });
         if let Some((v, mute, _)) = self.volume {
             moving |= ease(&mut self.volume_at, if mute { 0. } else { v }, 22., dt);
         }
-        if self.playing() && !self.open && !self.game && !self.tucked() {
+        if wave {
             let bars = self.level.bars();
             // The wave is drawn anyway while music plays, so it needs no frames of its own.
             for (w, b) in self.wave.iter_mut().zip(bars) {
@@ -1508,17 +1696,11 @@ impl App {
         moving |= ease(&mut self.pop, 0., 7., dt);
         moving |= ease(&mut self.pressed.1, 0., 9., dt);
         moving |= self.panel.moving();
-        let spot = self.kuppo_spot();
-        moving |= ease(&mut self.spot.2, spot.2, 14., dt);
-        if self.spot.2 < 0.02 {
-            // Out of sight he can go anywhere at once.
-            (self.spot.0, self.spot.1) = (spot.0, spot.1);
-        }
-        moving |= ease(&mut self.spot.0, spot.0, 16., dt) | ease(&mut self.spot.1, spot.1, 16., dt);
-        if self.spot.2 > 0. {
+        if self.places().any(|p| p.spot.2 > 0.) {
             let mood = self.mood();
-            if let Some((x, y)) = self.hover {
-                self.kuppo.look_at(x - self.spot.0, y - self.h.x.min(80.) / 2.);
+            let over = self.places().filter(|p| p.spot.2 > 0.).find_map(|p| p.hover.map(|(x, y)| (x - p.spot.0, y - p.h.x.min(80.) / 2.)));
+            if let Some((x, y)) = over {
+                self.kuppo.look_at(x, y);
             }
             moving |= self.kuppo.step(mood, dt);
         }
@@ -1532,66 +1714,115 @@ impl App {
         }
         moving
     }
+    /// The part of it that differs between screens.
+    fn step_place(&mut self, used: bool, dt: f32) -> bool {
+        self.place_hit(used);
 
-    fn draw(&self) -> Result<()> {
-        self.paint()?;
-        self.r.end()
+        let (w, h, rad) = self.target();
+        // Opening bounces a little; closing settles without overshoot.
+        let (k, c) = if self.at.open { (260., 23.) } else { (320., 33.) };
+        let mut moving = self.at.w.step(w, k, c, dt);
+        moving |= self.at.h.step(h, k, c, dt);
+        moving |= self.at.rad.step(rad, k, c, dt);
+
+        let on = |b: bool| if b { 1. } else { 0. };
+        let song = self.alert.as_ref().is_some_and(|a| a.kind == Kind::Song);
+        let message = self.tells_message();
+        let warn = self.alert.is_some() && !song && !message;
+        let music = self.playing() && !self.at.game;
+        let lands = on(self.lands());
+        let tuck = on(self.tucked());
+        let loud = on(self.tells_volume());
+        let seeking = self.at.open && (self.seek.is_some() || self.at.hover.is_some_and(|p| self.progress_at(p).is_some()));
+        let badge = self.panel.badge().is_some();
+        let spot = self.kuppo_spot();
+        let (sings, at) = (self.line.0.is_some(), &mut self.at);
+        moving |= ease(&mut at.f_open, on(at.open), if at.open { 11. } else { 20. }, dt);
+        moving |= ease(&mut at.f_music, on(music), 12., dt);
+        moving |= ease(&mut at.f_song, on(song), 12., dt);
+        moving |= ease(&mut at.f_warn, on(warn), 12., dt);
+        moving |= ease(&mut at.f_words, on(sings), 14., dt);
+        moving |= ease(&mut at.f_land, lands, 14., dt);
+        moving |= ease(&mut at.f_message, on(message), 12., dt);
+        moving |= ease(&mut at.f_game, on(at.game), 12., dt);
+        moving |= ease(&mut at.f_badge, on(badge), 10., dt);
+        moving |= ease(&mut at.f_tuck, tuck, 14., dt);
+        moving |= ease(&mut at.f_volume, loud, 14., dt);
+        moving |= ease(&mut at.f_seek, on(seeking), 16., dt);
+        moving |= ease(&mut at.spot.2, spot.2, 14., dt);
+        if at.spot.2 < 0.02 {
+            // Out of sight he can go anywhere at once.
+            (at.spot.0, at.spot.1) = (spot.0, spot.1);
+        }
+        moving | ease(&mut at.spot.0, spot.0, 16., dt) | ease(&mut at.spot.1, spot.1, 16., dt)
+    }
+
+    fn draw(&mut self) -> Result<()> {
+        let mut out = Ok(());
+        self.on_each(|a| {
+            let done = a.paint().and_then(|_| a.at.r.end());
+            if done.is_err() {
+                out = done;
+            }
+            false
+        });
+        out
     }
     fn paint(&self) -> Result<()> {
-        let r = &self.r;
-        let (w, h) = (self.w.x, self.h.x);
+        let r = &self.at.r;
+        let (w, h) = (self.at.w.x, self.at.h.x);
         let shape = Rect::new((SURFACE.0 - w) / 2., 0., w, h);
         let x = shape.x;
         r.begin();
         // Greyish covers would only add haze, so just vivid ones tint the edge.
         let tint = 0.5 * ((vividness(self.accent) - 0.25) / 0.3).clamp(0., 1.);
-        let shadow = (self.f_open * 0.6).max(self.flash * 0.5);
-        let (edge, strength) = if self.flash > 0.02 { (GREEN, self.flash) } else { (self.accent, self.f_open * tint) };
+        let shadow = (self.at.f_open * 0.6).max(self.flash * 0.5);
+        let (edge, strength) = if self.flash > 0.02 { (GREEN, self.flash) } else { (self.accent, self.at.f_open * tint) };
         // The light wanders slowly while music plays.
         let t = if self.playing() { self.start.elapsed().as_secs_f32() } else { 0. };
-        let light = (self.accent, self.f_open * (0.92 + 0.08 * (t * 1.7).sin()), x + 80. + 60. * (t * 0.45).sin());
+        let light = (self.accent, self.at.f_open * (0.92 + 0.08 * (t * 1.7).sin()), x + 80. + 60. * (t * 0.45).sin());
         // Drawn back, only a thin line in the song's colour is left.
-        if self.f_tuck > 0.02 {
+        if self.at.f_tuck > 0.02 {
             let line = Rect::new((SURFACE.0 - 74.) / 2., 0., 74., 3.);
-            r.round(Rect::new(line.x - 1., -2., line.w + 2., 6.), 2.5, [0.; 3], 0.5 * self.f_tuck);
-            r.round(line, 1.5, self.accent.map(|v| 0.25 + 0.75 * v), 0.9 * self.f_tuck);
+            r.round(Rect::new(line.x - 1., -2., line.w + 2., 6.), 2.5, [0.; 3], 0.5 * self.at.f_tuck);
+            r.round(line, 1.5, self.accent.map(|v| 0.25 + 0.75 * v), 0.9 * self.at.f_tuck);
         }
         if h < 1.5 {
             return Ok(());
         }
-        r.notch(shape, self.rad.x, shadow, edge, strength, light)?;
+        r.notch(shape, self.at.rad.x, shadow, edge, strength, light)?;
         r.clip(shape);
-        let open = ((self.f_open - 0.35) / 0.65).clamp(0., 1.);
-        let landing = self.f_land * (1. - self.f_open);
-        let closed = (1. - self.f_open * 3.).clamp(0., 1.) * (1. - self.f_land) * (1. - self.f_tuck) * (h / 16.).clamp(0., 1.);
+        let open = ((self.at.f_open - 0.35) / 0.65).clamp(0., 1.);
+        let landing = self.at.f_land * (1. - self.at.f_open);
+        let closed = (1. - self.at.f_open * 3.).clamp(0., 1.) * (1. - self.at.f_land) * (1. - self.at.f_tuck) * (h / 16.).clamp(0., 1.);
 
         // Collapsed layer.
-        let plain = closed * (1. - self.f_words) * (1. - self.f_song) * (1. - self.f_warn) * (1. - self.f_volume) * (1. - self.f_message);
+        let plain = closed * (1. - self.at.f_words) * (1. - self.at.f_song) * (1. - self.at.f_warn) * (1. - self.at.f_volume) * (1. - self.at.f_message);
         // A running timer takes the clock's place.
         let badge = self.panel.badge();
         let (label, ink) = badge.as_ref().map_or((&self.time, WHITE), |b| (b, self.accent.map(|v| 0.5 + 0.5 * v)));
         // With music, the cover has the left side, so the ring only shows without.
-        let ring = self.f_badge * (1. - self.f_music) * (1. - self.f_game);
+        let ring = self.at.f_badge * (1. - self.at.f_music) * (1. - self.at.f_game);
         let side = if self.has_kuppo { 26. } else { 0. };
         r.ring(x + 19. + side, h / 2., 6.5, 2.6, self.panel.badge_part(), self.accent, plain * ring);
-        let words = Rect { x: shape.x + 9. * ring + 0.45 * side * (1. - self.f_game), ..shape };
-        r.text(label, Font::Time, Center, words, ink, plain * (1. - self.f_game));
-        r.text(label, Font::Tiny, Center, shape, ink, plain * self.f_game * 0.85);
+        let words = Rect { x: shape.x + 9. * ring + 0.45 * side * (1. - self.at.f_game), ..shape };
+        r.text(label, Font::Time, Center, words, ink, plain * (1. - self.at.f_game));
+        r.text(label, Font::Tiny, Center, shape, ink, plain * self.at.f_game * 0.85);
         match &self.alert {
             Some(a) if a.kind == Kind::Song => {
                 let area = Rect::new(x + 40., 0., w - 84., h);
-                r.text(&a.text, Font::Time, Left, area, WHITE, closed * self.f_song);
+                r.text(&a.text, Font::Time, Left, area, WHITE, closed * self.at.f_song);
             }
             Some(a) if a.kind == Kind::Message => {}
             Some(a) => {
                 let c = if a.kind == Kind::Good { GREEN } else { RED };
                 // Beside Kuppo, not under him.
                 let side = if self.has_kuppo { 38. } else { 10. };
-                r.text(&a.text, Font::Time, Center, Rect { x: x + side, w: w - side - 10., ..shape }, c, closed * self.f_warn);
+                r.text(&a.text, Font::Time, Center, Rect { x: x + side, w: w - side - 10., ..shape }, c, closed * self.at.f_warn);
             }
             None => {}
         }
-        self.draw_message(shape, closed * self.f_message);
+        self.draw_message(shape, closed * self.at.f_message);
         if landing > 0.01 {
             let side = if self.has_kuppo { 86. } else { 26. };
             let area = |y: f32, tall: f32| Rect::new(x + side, h / 2. + y, w - side - 16., tall);
@@ -1599,7 +1830,7 @@ impl App {
             r.text(if self.has_kuppo { "Give it to Kuppo" } else { "Drop it here" }, Font::Title, Left, area(-23., 24.), WHITE, landing);
             r.text("Drag it out again whenever you like", Font::Small, Left, area(2., 18.), WHITE, landing * 0.65);
         }
-        let loud = closed * self.f_volume;
+        let loud = closed * self.at.f_volume;
         if loud > 0.01 {
             let (v, mute) = self.volume.map_or((self.volume_at, false), |v| (v.0, v.1));
             r.text(bar::speaker(Some((v, mute))), Font::Icon, Center, Rect::new(x + 10., 0., 26., h), WHITE, loud * 0.95);
@@ -1610,23 +1841,23 @@ impl App {
             r.text(&number, Font::Time, Right, Rect::new(x + w - 50., 0., 36., h), WHITE, loud * 0.9);
         }
         // The words, each line rising into place as it begins.
-        let sing = closed * self.f_words * self.f_music * (1. - self.f_warn) * (1. - self.f_volume) * (1. - self.f_message) * (1. - self.f_song);
+        let sing = closed * self.at.f_words * self.at.f_music * (1. - self.at.f_warn) * (1. - self.at.f_volume) * (1. - self.at.f_message) * (1. - self.at.f_song);
         if sing > 0.01 && let Some((words, part, _)) = self.sung() {
             let left = x + if self.has_kuppo { 66. } else { 40. };
             let room = x + w - 38. - left;
-            let over = (self.r.width(words, Font::Time) + 4. - room).max(0.);
+            let over = (self.at.r.width(words, Font::Time) + 4. - room).max(0.);
             let new = motion::out(self.line.1 / 0.28);
             r.clip(Rect::new(left - 2., 0., room + 4., h));
             let area = Rect::new(left - over * ((part - 0.15) / 0.6).clamp(0., 1.), 9. * (1. - new), room + over + 4., h);
             r.text(words, Font::Time, if over > 0. { Left } else { Center }, area, WHITE, sing * new * 0.96);
             r.unclip();
         }
-        let small = (1. - self.f_land) * self.f_music * (1. - self.f_warn) * (1. - self.f_volume) * (1. - self.f_message);
+        let small = (1. - self.at.f_land) * self.at.f_music * (1. - self.at.f_warn) * (1. - self.at.f_volume) * (1. - self.at.f_message);
         self.bars(x + w - 30., h / 2., closed * small);
 
         // The cover travels between its collapsed and open positions.
         if let Some(t) = &self.track {
-            let o = self.f_open;
+            let o = self.at.f_open;
             let side = lerp(20., 56., o);
             let cover = Rect::new(x + lerp(10., 22., o), lerp((h - 20.) / 2., 18., o), side, side);
             r.squish(cover, 1. - 0.3 * self.pop);
@@ -1643,13 +1874,13 @@ impl App {
             r.text(&hello, Font::Title, Left, Rect::new(x + 22. + side, 21., room, 22.), WHITE, open);
             r.text(&self.date, Font::Body, Left, Rect::new(x + 22. + side, 43., room, 20.), WHITE, open * 0.6);
         }
-        let hover = self.hover.filter(|_| self.open).map(|p| (p.0 + (SURFACE.0 - self.target().0) / 2., p.1));
-        if self.open || open > 0. {
+        let hover = self.at.hover.filter(|_| self.at.open).map(|p| (p.0 + (SURFACE.0 - self.target().0) / 2., p.1));
+        if self.at.open || open > 0. {
             self.panel.draw(r, (x, self.panel_top()), hover, self.accent, open);
         }
         self.draw_status(x, w, open);
-        let middle = lerp(h / 2. + 1.5, 41., self.f_open);
-        self.kuppo.draw(r, (x + self.spot.0, middle), self.spot.1, self.accent, self.spot.2 * (h / 26.).clamp(0., 1.));
+        let middle = lerp(h / 2. + 1.5, 41., self.at.f_open);
+        self.kuppo.draw(r, (x + self.at.spot.0, middle), self.at.spot.1, self.accent, self.at.spot.2 * (h / 26.).clamp(0., 1.));
         r.unclip();
         Ok(())
     }
@@ -1658,7 +1889,7 @@ impl App {
     fn draw_message(&self, whole: Rect, a: f32) {
         let side = if self.has_kuppo { 38. } else { 0. };
         let s = Rect { x: whole.x + side, w: whole.w - side, ..whole };
-        let (r, Some(m)) = (&self.r, &self.message) else { return };
+        let (r, Some(m)) = (&self.at.r, &self.message) else { return };
         if a < 0.01 {
             return;
         }
@@ -1673,13 +1904,13 @@ impl App {
         let from = if m.count > 1 { format!("{} new", m.count) } else if m.app == m.title { String::new() } else { m.app.clone() };
         let tag = r.width(&from, Font::Small).min(120.);
         let (left, right) = (s.x + 60., s.x + s.w - 18.);
-        let over = self.hover.filter(|_| self.tells_message());
+        let over = self.at.hover.filter(|_| self.tells_message());
         r.text(&from, Font::Small, Right, Rect::new(right - tag - 2., y + 11., tag + 2., 19.), self.accent.map(|v| 0.35 + 0.65 * v), if over.is_some() { 0. } else { a });
         let (top, low) = if m.text.is_empty() && self.asks.is_none() { (y + 20., 0.) } else { (y + 11., y + 30.) };
         r.text(&m.title, Font::Time, Left, Rect::new(left, top, right - tag.max(24.) - 12. - left, 20.), WHITE, a);
         if let Some((words, places, _)) = &self.asks {
             r.paragraph(&m.text, Rect::new(left, y + 33., MESSAGE.0 - 78., words + 1.), WHITE, a * 0.85, false);
-            let hot = self.hover.and_then(|p| self.press_at(p));
+            let hot = self.at.hover.and_then(|p| self.press_at(p));
             for (i, (b, at)) in m.buttons.iter().zip(places).enumerate() {
                 let at = Rect { x: at.x + whole.x, y: at.y + y, ..*at };
                 let (first, on) = (i == 0 && matches!(m.buttons.len(), 2 | 3), hot == Some(i));
@@ -1702,13 +1933,13 @@ impl App {
     }
 
     fn draw_player(&self, t: &Track, x: f32, a: f32) -> Result<()> {
-        let r = &self.r;
+        let r = &self.at.r;
         r.text(&t.title, Font::Title, Left, Rect::new(x + 92., 22., 266., 22.), WHITE, a);
         r.text(&t.artist, Font::Body, Left, Rect::new(x + 92., 46., 266., 20.), WHITE, a * 0.6);
         if t.length > 0. {
             let now = self.seek.unwrap_or(t.now());
             // The line gets thicker under the pointer, and grows a knob to pull at.
-            let thick = 4. + 3. * self.f_seek;
+            let thick = 4. + 3. * self.at.f_seek;
             let bar = Rect::new(x + PROGRESS.0, PROGRESS.1 - thick / 2., PROGRESS.2, thick);
             let (left, right) = (Rect::new(x + 22., 88., 48., 18.), Rect::new(x + 310., 88., 48., 18.));
             r.text(&clock(now), Font::Small, Left, left, WHITE, a * 0.6);
@@ -1716,10 +1947,10 @@ impl App {
             r.round(bar, thick / 2., WHITE, a * 0.18);
             let done = bar.w * (now / t.length) as f32;
             r.round(Rect { w: done, ..bar }, thick / 2., self.accent, a);
-            let k = 6.5 * self.f_seek * if self.seek.is_some() { 1.2 } else { 1. };
+            let k = 6.5 * self.at.f_seek * if self.seek.is_some() { 1.2 } else { 1. };
             r.round(Rect::new(bar.x + done - k, PROGRESS.1 - k, 2. * k, 2. * k), k, WHITE, a);
         }
-        let hover = self.hover.and_then(|p| self.button_at(p));
+        let hover = self.at.hover.and_then(|p| self.button_at(p));
         for (i, (bx, _)) in BUTTONS.iter().enumerate() {
             let (cx, cy) = (x + bx, CONTROLS_Y);
             let down = if self.pressed.0 == i { self.pressed.1 } else { 0. };
@@ -1750,9 +1981,15 @@ impl App {
 
     /// Bottom row of the open notch: batteries, and the clock when music fills the top.
     fn draw_status(&self, x: f32, w: f32, a: f32) {
-        let r = &self.r;
+        let r = &self.at.r;
         let y = self.panel_top() + self.panel.height() - 4.;
         let mut cx = x + 22.;
+        if let Some(b) = self.laptop {
+            let c = if b.charging { GREEN } else if b.low() { RED } else { WHITE };
+            r.text(b.icon(), Font::Icon, Left, Rect::new(cx, y + 11., 20., 21.), c, a * 0.85);
+            r.text(&format!("{}%", b.level), Font::Time, Left, Rect::new(cx + 23., y + 11., 44., 21.), c, a);
+            cx += 72.;
+        }
         for (icon, b) in [("\u{E95B}", self.headset), ("\u{E962}", self.mouse)] {
             let at = |dx: f32, w: f32| Rect::new(cx + dx, y + 11., w, 21.);
             let b = match b {
@@ -1767,7 +2004,7 @@ impl App {
             };
             let c = if b.charging {
                 GREEN
-            } else if b.level <= LOW[0] {
+            } else if b.low() {
                 RED
             } else {
                 WHITE
@@ -1779,7 +2016,7 @@ impl App {
             }
             cx += 86.;
         }
-        if self.headset.is_none() && self.mouse.is_none() {
+        if self.laptop.is_none() && self.headset.is_none() && self.mouse.is_none() {
             let area = Rect::new(cx, y + 11., 200., 21.);
             r.text("No mouse or headset found", Font::Small, Left, area, WHITE, a * 0.45);
         }
@@ -1793,7 +2030,7 @@ impl App {
     fn bars(&self, x: f32, cy: f32, a: f32) {
         for (i, v) in self.wave.iter().enumerate() {
             let h = 3. + 15. * v;
-            self.r.round(Rect::new(x + i as f32 * 5., cy - h / 2., 3., h), 1.5, self.accent, a);
+            self.at.r.round(Rect::new(x + i as f32 * 5., cy - h / 2., 3., h), 1.5, self.accent, a);
         }
     }
 }
@@ -1813,17 +2050,17 @@ fn new_renderer(view: HWND, scale: f32) -> Result<Renderer> {
     Renderer::new(view, (SURFACE.0 * scale) as u32, (SURFACE.1 * scale) as u32, scale)
 }
 
-/// Centres the surface on the top edge of the main screen; returns its scale and position.
-fn place_view(view: HWND) -> (f32, (i32, i32)) {
+/// Centres the surface on the top edge of a screen; returns its scale and position.
+fn place_view(view: HWND, area: RECT) -> (f32, (i32, i32)) {
     unsafe {
-        let mon = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        let mon = MonitorFromRect(&area, MONITOR_DEFAULTTOPRIMARY);
         let (mut dx, mut dy) = (96, 96);
         let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
         let s = dx as f32 / 96.;
         let (w, h) = ((SURFACE.0 * s) as i32, (SURFACE.1 * s) as i32);
-        let x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
-        let _ = SetWindowPos(view, Some(HWND_TOPMOST), x, 0, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        (s, (x, 0))
+        let x = area.left + (area.right - area.left - w) / 2;
+        let _ = SetWindowPos(view, Some(HWND_TOPMOST), x, area.top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        (s, (x, area.top))
     }
 }
 
@@ -1865,24 +2102,25 @@ pub fn typed(m: u32, wp: WPARAM) -> Option<Typed> {
 
 extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let (x, y) = (lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32);
+    let from = |i| push_from(h.0 as isize, i);
     if let Some(t) = typed(m, wp) {
-        push(match t {
+        from(match t {
             Typed::Key(k) => Input::Key(k),
             Typed::Paste => Input::Paste,
         });
         return LRESULT(0);
     }
     match m {
-        WM_LBUTTONDOWN => push(Input::Click(x, y)),
-        WM_LBUTTONUP => push(Input::Release),
-        WM_RBUTTONUP => push(Input::Menu),
-        WM_MOUSEMOVE => push(Input::Move(x, y)),
-        WM_MOUSELEAVE => push(Input::Leave),
-        WM_MOUSEWHEEL => push(Input::Wheel((wp.0 >> 16) as i16 as f32 / 120.)),
-        WM_KEYDOWN if wp.0 == VK_UP.0 as usize => push(Input::Key(Key::Up)),
-        WM_KEYDOWN if wp.0 == VK_DOWN.0 as usize => push(Input::Key(Key::Down)),
+        WM_LBUTTONDOWN => from(Input::Click(x, y)),
+        WM_LBUTTONUP => from(Input::Release),
+        WM_RBUTTONUP => from(Input::Menu),
+        WM_MOUSEMOVE => from(Input::Move(x, y)),
+        WM_MOUSELEAVE => from(Input::Leave),
+        WM_MOUSEWHEEL => from(Input::Wheel((wp.0 >> 16) as i16 as f32 / 120.)),
+        WM_KEYDOWN if wp.0 == VK_UP.0 as usize => from(Input::Key(Key::Up)),
+        WM_KEYDOWN if wp.0 == VK_DOWN.0 as usize => from(Input::Key(Key::Down)),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
-        WM_HOTKEY => push(match wp.0 {
+        WM_HOTKEY => from(match wp.0 {
             2 => Input::ClipKey,
             3 => Input::CopiesKey,
             5 => Input::PickColour,
@@ -1890,8 +2128,8 @@ extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             7 => Input::Calendar,
             _ => Input::Hotkey,
         }),
-        WM_DISPLAYCHANGE | WM_DPICHANGED => push(Input::Display),
-        WM_CLOSE => push(Input::Quit),
+        WM_DISPLAYCHANGE | WM_DPICHANGED => from(Input::Display),
+        WM_CLOSE => from(Input::Quit),
         // Signing out ends everything at once, so this can't wait for its turn.
         WM_ENDSESSION if wp.0 != 0 && store::Store::trial().is_none() => quiet::end(),
         WM_INPUT => unsafe {
@@ -1903,7 +2141,7 @@ extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             let buttons = raw.data.mouse.Anonymous.Anonymous.usButtonFlags as u32;
             let down = RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN;
             if raw.header.dwType == RIM_TYPEMOUSE.0 && buttons & down != 0 {
-                push(Input::PressAnywhere);
+                from(Input::PressAnywhere);
             }
             return DefWindowProcW(h, m, wp, lp);
         },
@@ -1916,15 +2154,11 @@ extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i
     push(Input::Foreground);
 }
 
-fn new_app((view, hit): (HWND, HWND), tx: Tx, commands: mpsc::Sender<Command>, listen: Arc<AtomicBool>, (shortcut, clip_shortcut): (bool, bool), clips: bool) -> Result<App> {
-    let (scale, origin) = place_view(view);
+fn new_app(windows: (HWND, HWND), tx: Tx, commands: mpsc::Sender<Command>, listen: Arc<AtomicBool>, (shortcut, clip_shortcut): (bool, bool), clips: bool) -> Result<App> {
     Ok(App {
-        view,
-        hit,
-        hit_rect: RECT::default(),
-        r: new_renderer(view, scale)?,
-        scale,
-        origin,
+        at: Place::new(windows, chosen_screens(&screen_choice(), &system::screens())[0])?,
+        others: vec![],
+        base: windows.0,
         commands,
         panel: Panel::new(store::Store::path(), Some(tx.clone())),
         typed_over: None,
@@ -1939,20 +2173,15 @@ fn new_app((view, hit): (HWND, HWND), tx: Tx, commands: mpsc::Sender<Command>, l
         copies_shortcut: false,
         copy_pictures: Default::default(),
         shelf_pictures: Default::default(),
-        landing: false,
-        f_land: 0.,
-        f_words: 0.,
         line: (None, 0.),
         grabbed_at: (0, 0),
         last_input: (0, (0, 0)),
         presses: vec![],
         heard: 0,
         saved: None,
-        open: false,
-        game: system::fullscreen(),
-        hover: None,
         track: None,
         cover: None,
+        laptop: battery::laptop(),
         headset: None,
         mouse: None,
         queue: VecDeque::new(),
@@ -1964,36 +2193,18 @@ fn new_app((view, hit): (HWND, HWND), tx: Tx, commands: mpsc::Sender<Command>, l
         last_title: String::new(),
         time: system::time_text(),
         date: system::date_text(),
-        w: Spring { x: 40., v: 0. },
-        h: Spring { x: 0., v: 0. },
-        rad: Spring { x: 8., v: 0. },
-        f_open: 0.,
-        f_music: 0.,
-        f_song: 0.,
-        f_warn: 0.,
-        f_game: 0.,
-        f_badge: 0.,
-        f_tuck: 0.,
-        f_volume: 0.,
-        f_message: 0.,
-        f_seek: 0.,
         volume: None,
         volume_at: 0.,
         seek: None,
         sought: None,
         level: Default::default(),
         wave: [0.; sound::BARS],
-        covered: false,
-        under: Default::default(),
-        edge: taskbar::Edge::default(),
         hides: !system::setting("ShowInGames"),
-        shown: true,
         flash: 0.,
         pop: 0.,
         pressed: (0, 0.),
         kuppo: kuppo::Kuppo::new(),
         has_kuppo: system::setting("Kuppo"),
-        spot: (18., 0.9, 0.),
         accent: NEUTRAL,
         start: Instant::now(),
     })
@@ -2028,24 +2239,15 @@ fn main() -> Result<()> {
             setup::run(&events, &listen)?;
         }
         let inst: HINSTANCE = GetModuleHandleW(None)?.into();
-        let class = w!("NotchWindow");
         RegisterClassW(&WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: inst,
-            lpszClassName: class,
+            lpszClassName: w!("NotchWindow"),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
             ..Default::default()
         });
-        let ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED;
-        let make = |ex, name| {
-            CreateWindowExW(ex, class, name, WS_POPUP, 0, 0, 1, 1, None, None, Some(inst), None)
-        };
-        let view = make(ex | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP, w!("Notch"))?;
-        SetLayeredWindowAttributes(view, COLORREF(0), 255, LWA_ALPHA)?;
-        // Invisible, but still receives clicks.
-        let hit = make(ex, w!("Notch input"))?;
-        SetLayeredWindowAttributes(hit, COLORREF(0), 1, LWA_ALPHA)?;
+        let (view, hit) = make_windows()?;
         WAKE.store(view.0 as isize, Ordering::Relaxed);
         let keys = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
         let shortcut = RegisterHotKey(Some(view), 1, keys, VK_N.0 as u32).is_ok();
@@ -2062,6 +2264,10 @@ fn main() -> Result<()> {
         app.follow_shelf();
         app.keep_company();
         shelf::accept(hit);
+        let screens = chosen_screens(&screen_choice(), &system::screens());
+        if screens.len() > 1 {
+            app.arrange(&screens)?;
+        }
         messages::ON.store(system::setting("Messages") && !trial, Ordering::Relaxed);
         messages::ONLY_HERE.store(system::setting("MessageOnlyHere"), Ordering::Relaxed);
         messages::SOUND.store(system::setting("MessageSound"), Ordering::Relaxed);
@@ -2108,9 +2314,14 @@ fn main() -> Result<()> {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            for i in INPUT.with(|q| std::mem::take(&mut *q.borrow_mut())) {
-                app.input(i);
+            // Every window hears of new screens; once is enough.
+            let mut display = false;
+            for (window, i) in INPUT.with(|q| std::mem::take(&mut *q.borrow_mut())) {
+                if matches!(i, Input::Display) { display = true } else { app.take(window, i) }
                 dirty = true;
+            }
+            if display {
+                app.input(Input::Display);
             }
             while let Ok(e) = events.try_recv() {
                 app.event(e);
@@ -2126,7 +2337,8 @@ fn main() -> Result<()> {
                 second = Instant::now();
                 app.check_game(false);
                 app.check_wallpaper();
-                dirty |= app.check_cover();
+                dirty |= app.on_each(App::check_cover);
+                dirty |= app.check_battery(battery::laptop());
                 dirty |= app.kuppo_thinks();
                 app.keep_company();
                 bar::FOCUS.store(app.panel.store.focus.timer.is_some(), Ordering::Relaxed);
@@ -2137,7 +2349,7 @@ fn main() -> Result<()> {
                 }
                 dirty |= app.remind();
                 // Seconds are counting on screen.
-                dirty |= app.open || app.panel.badge().is_some();
+                dirty |= app.at.open || app.panel.badge().is_some();
                 let t = system::time_text();
                 if t != app.time {
                     app.time = t;
@@ -2145,18 +2357,21 @@ fn main() -> Result<()> {
                     dirty = true;
                 }
             }
-            dirty |= app.watch_edge();
+            dirty |= app.on_each(App::watch_edge);
             let dt = frame.elapsed().as_secs_f32().min(1. / 30.);
             frame = Instant::now();
             let moving = app.step(dt);
             // Music bars or progress are on screen.
-            let live = app.playing() && (app.open || !(app.game || app.tucked()));
+            let live = app.playing() && app.on_each(|a| a.at.open || !(a.at.game || a.tucked()));
             // Really gone while hidden, so it can't cost the game anything.
-            let show = !app.hidden() || app.h.x > 1.;
-            if show != app.shown {
-                app.shown = show;
-                let _ = ShowWindow(app.view, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
-            }
+            app.on_each(|a| {
+                let show = !a.hidden() || a.at.h.x > 1.;
+                if show != a.at.shown {
+                    a.at.shown = show;
+                    let _ = ShowWindow(a.at.view, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
+                }
+                false
+            });
             if (moving || dirty || live) && app.draw().is_err() {
                 // A driver reset invalidates everything on the GPU; start over.
                 std::thread::sleep(Duration::from_millis(500));
@@ -2165,7 +2380,7 @@ fn main() -> Result<()> {
             dirty = false;
             // Drawing may have set something new in motion.
             if !moving && !app.panel.moving() {
-                MsgWaitForMultipleObjects(None, false, if live { 28 } else if app.covered && !app.game || app.volume.is_some() { 100 } else if may_type { 200 } else { 1000 }, QS_ALLINPUT);
+                MsgWaitForMultipleObjects(None, false, if live { 28 } else if app.places().any(|p| p.covered && !p.game) || app.volume.is_some() { 100 } else if may_type { 200 } else { 1000 }, QS_ALLINPUT);
             }
         }
     }
@@ -2209,9 +2424,9 @@ mod tests {
         let (commands, told) = mpsc::channel();
         let mut a = new_app((view, hit), Tx(tx), commands, Arc::default(), (true, true), false).unwrap();
         // One pixel per unit, whatever screen this runs on, and nothing of the user's.
-        a.r.release();
-        a.r = new_renderer(view, sharp()).unwrap();
-        (a.scale, a.game, a.covered, a.has_kuppo) = (1., false, false, false);
+        a.at.r.release();
+        a.at.r = new_renderer(view, sharp()).unwrap();
+        (a.at.scale, a.at.game, a.at.covered, a.has_kuppo) = (1., false, false, false);
         a.panel = Panel::new(std::env::temp_dir().join("notch-test-none.json"), None);
         (a.time, a.date) = ("1:21 PM".into(), "Thursday, December 24".into());
         (a.accent, a.wall) = ([1.0, 0.62, 0.48], [1.0, 0.62, 0.48]);
@@ -2227,10 +2442,94 @@ mod tests {
     }
     fn save(a: &App, name: &str) {
         a.paint().unwrap();
-        let px = a.r.pixels((470. * sharp()) as u32, (640. * sharp()) as u32).unwrap();
+        let px = a.at.r.pixels((470. * sharp()) as u32, (640. * sharp()) as u32).unwrap();
         if let Some(d) = std::env::var_os("NOTCH_PICTURES") {
             std::fs::write(std::path::PathBuf::from(d).join(format!("notch-{name}.raw")), px).unwrap();
         }
+    }
+
+    #[test]
+    fn laptop_battery_shows_and_warns() {
+        let (mut a, _told) = test_app();
+        (a.laptop, a.headset, a.mouse) = (Some(b(87, false)), Some(Slot::Battery(b(64, false))), Some(Slot::Battery(b(12, false))));
+        a.set_open(true);
+        settle(&mut a);
+        save(&a, "battery");
+        // The widest it gets, next to the clock.
+        a.track = Some(song(20.));
+        (a.time, a.laptop, a.headset, a.mouse) = ("12:58 PM".into(), Some(b(100, true)), Some(Slot::Connected), Some(Slot::Connected));
+        settle(&mut a);
+        save(&a, "battery-wide");
+        a.set_open(false);
+        a.laptop = Some(b(21, false));
+        a.queue.clear();
+        assert!(a.check_battery(Some(b(20, false))) && a.queue[0].0.starts_with("Laptop battery low"));
+        assert!(!a.check_battery(Some(b(20, false))) && a.queue.len() == 1);
+        // A PC without a battery.
+        assert!(a.check_battery(None) && a.queue.len() == 1);
+    }
+
+    #[test]
+    fn screens_are_chosen() {
+        let r = |left, right| RECT { left, top: 0, right, bottom: 1080 };
+        let all = [r(0, 1920), r(-1280, 0), r(1920, 4480)];
+        assert_eq!(chosen_screens("", &all), [all[0]]);
+        assert_eq!(chosen_screens("0", &all), [all[0]]);
+        assert_eq!(chosen_screens("2", &all), [all[2]]);
+        assert_eq!(chosen_screens(EVERY, &all), all);
+        // Unplugged: back to the main one.
+        assert_eq!(chosen_screens("2", &all[..2]), [all[0]]);
+        assert_eq!(chosen_screens(EVERY, &all[..1]), [all[0]]);
+        let real = system::screens();
+        assert!((real[0].left, real[0].top) == (0, 0));
+    }
+
+    /// Two notches, on made-up screens that lie side by side on whatever screen this runs on.
+    #[test]
+    fn a_notch_on_every_screen() {
+        let (mut a, _told) = test_app();
+        let class = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: unsafe { GetModuleHandleW(None) }.unwrap().into(), lpszClassName: w!("NotchWindow"), ..Default::default() };
+        unsafe { RegisterClassW(&class) };
+        let screens = [RECT { left: 0, top: 0, right: 700, bottom: 700 }, RECT { left: 700, top: 0, right: 1400, bottom: 700 }];
+        a.arrange(&screens).unwrap();
+        // Neither a game nor a browser on the PC this runs on matters here.
+        let calm = |a: &mut App| each(&mut a.at, &mut a.others).for_each(|p| (p.game, p.covered) = (false, false));
+        calm(&mut a);
+        settle(&mut a);
+        assert!(a.others.len() == 1 && a.others[0].origin.0 - a.at.origin.0 == 700);
+        assert!(a.others[0].w.x == a.at.w.x && a.others[0].h.x == a.at.h.x && a.others[0].hit_rect.left > a.at.hit_rect.left);
+        a.draw().unwrap();
+        // It opens where it is clicked, and only there.
+        let (first, second) = (a.at.hit.0 as isize, a.others[0].hit.0 as isize);
+        a.take(second, Input::Click(20, 10));
+        settle(&mut a);
+        assert!(a.at.open && a.at.hit.0 as isize == second && a.at.h.x > 100. && !a.others[0].open && a.others[0].h.x < 40.);
+        a.draw().unwrap();
+        // The pointer passing the closed one takes nothing away from the open one.
+        a.take(first, Input::Move(20, 10));
+        a.take(first, Input::Leave);
+        assert!(a.at.open && a.at.hit.0 as isize == second);
+        a.take(first, Input::Click(20, 10));
+        settle(&mut a);
+        assert!(a.at.open && a.at.hit.0 as isize == first && !a.others[0].open && a.others[0].h.x < 40.);
+        a.set_open(false);
+        // News shows on both.
+        a.queue.push_back(("Hello".into(), Kind::Warning));
+        settle(&mut a);
+        assert!(a.places().all(|p| p.w.x == 290.));
+        a.alert = None;
+        // A game hides only the one on its screen.
+        (a.hides, a.at.game) = (true, true);
+        settle(&mut a);
+        assert!(a.at.h.x == 0. && a.others[0].h.x > 20. && !a.all_hidden());
+        // Unplugged while it was open there: the first is left, closed.
+        calm(&mut a);
+        a.take(second, Input::Click(20, 10));
+        a.arrange(&screens[..1]).unwrap();
+        settle(&mut a);
+        assert!(a.others.is_empty() && !a.at.open && a.at.hit.0 as isize == first && a.at.view == a.base);
+        assert!(!unsafe { IsWindow(Some(HWND(second as _))) }.as_bool());
+        a.draw().unwrap();
     }
 
     #[test]
@@ -2292,24 +2591,24 @@ mod tests {
         a.has_kuppo = true;
         a.track = Some(song(20.));
         settle(&mut a);
-        let plain = a.w.x;
+        let plain = a.at.w.x;
         let words = |s: &str| lyrics::Song::Words(vec![lyrics::Line { at: 15., text: s.into() }, lyrics::Line { at: 60., text: String::new() }]);
         a.wave.iter_mut().for_each(|w| *w = 0.6);
         a.panel.lyrics.found = words("Dancing under paper stars tonight");
         settle(&mut a);
-        assert!(a.w.x > plain && a.f_words > 0.99);
+        assert!(a.at.w.x > plain && a.at.f_words > 0.99);
         a.kuppo.sings = 0.7;
         save(&a, "sings");
         a.panel.lyrics.found = words("A line so long that it can't possibly fit into the notch and has to move along with the song");
         a.track = Some(song(35.));
         settle(&mut a);
-        assert!(a.w.x < 400.);
+        assert!(a.at.w.x < 400.);
         a.kuppo.sings = 0.3;
         save(&a, "sings-long");
         // Only instruments: the notch goes back to normal.
         a.track = Some(song(70.));
         settle(&mut a);
-        assert!(a.w.x == plain && a.f_words == 0.);
+        assert!(a.at.w.x == plain && a.at.f_words == 0.);
     }
 
     #[test]
@@ -2320,7 +2619,7 @@ mod tests {
         settle(&mut a);
         a.input(Input::Landing(true));
         settle(&mut a);
-        assert!(a.w.x == LANDING.0 && a.f_land > 0.99);
+        assert!(a.at.w.x == LANDING.0 && a.at.f_land > 0.99);
         a.kuppo.look_at(300., 40.);
         settle(&mut a);
         save(&a, "landing");
@@ -2353,11 +2652,11 @@ mod tests {
     fn volume_shows_for_a_moment() {
         let (mut a, _told) = test_app();
         settle(&mut a);
-        assert_eq!(a.w.x, 92.);
+        assert_eq!(a.at.w.x, 92.);
         a.event(Event::Volume(0.4, false));
         a.event(Event::Volume(0.62, false));
         settle(&mut a);
-        assert!(a.w.x == 216. && (a.volume_at - 0.62).abs() < 0.01);
+        assert!(a.at.w.x == 216. && (a.volume_at - 0.62).abs() < 0.01);
         save(&a, "volume");
         a.event(Event::Volume(0.62, true));
         settle(&mut a);
@@ -2366,12 +2665,12 @@ mod tests {
         // What there is to say goes first.
         a.queue.push_back(("Clip saved".into(), Kind::Good));
         settle(&mut a);
-        assert!(!a.tells_volume() && a.w.x == 290.);
+        assert!(!a.tells_volume() && a.at.w.x == 290.);
         (a.alert, a.volume) = (None, Some((0.5, false, Instant::now())));
         settle(&mut a);
-        assert!(a.volume.is_none() && a.w.x == 92.);
+        assert!(a.volume.is_none() && a.at.w.x == 92.);
         // Never over a game.
-        a.game = true;
+        a.at.game = true;
         a.event(Event::Volume(0.4, false));
         assert!(!a.tells_volume());
     }
@@ -2403,7 +2702,7 @@ mod tests {
                 if hill { [92, 44, 70, 255] } else if sun { [150, 214, 255, 255] } else { [(110. + y * 0.2) as u8, (100. + y * 0.3) as u8, 240, 255] }
             })
             .collect();
-        a.r.set_cover(Some(&cover)).unwrap();
+        a.at.r.set_cover(Some(&cover)).unwrap();
         let start = Instant::now();
         for i in 0..270u64 {
             let t = i as f32 / 25.;
@@ -2429,7 +2728,7 @@ mod tests {
             a.wave = [2.1, 3.4, 2.7, 4.1].map(|f| if a.track.is_some() { 0.25 + 0.7 * (t * f * 2.).sin().abs() } else { 0. });
             (0..2).for_each(|_| _ = a.step(1. / 50.));
             a.paint().unwrap();
-            let px = a.r.pixels((470. * sharp()) as u32, (70. * sharp()) as u32).unwrap();
+            let px = a.at.r.pixels((470. * sharp()) as u32, (70. * sharp()) as u32).unwrap();
             std::fs::write(dir.join(format!("{i:03}.raw")), px).unwrap();
         }
     }
@@ -2439,7 +2738,7 @@ mod tests {
         let (mut a, _told) = test_app();
         a.has_kuppo = true;
         settle(&mut a);
-        assert!(a.w.x == 118. && a.spot.2 == 1.);
+        assert!(a.at.w.x == 118. && a.at.spot.2 == 1.);
         save(&a, "kuppo");
         a.queue.push_back(("Mouse battery low  \u{B7}  12%".into(), Kind::Warning));
         settle(&mut a);
@@ -2455,26 +2754,26 @@ mod tests {
         a.track = Some(song(20.));
         a.wave = [0.4, 0.95, 0.7, 0.3];
         settle(&mut a);
-        assert_eq!(a.w.x, 202.);
+        assert_eq!(a.at.w.x, 202.);
         a.wave = [0.4, 0.95, 0.7, 0.3];
         save(&a, "kuppo-music");
         // The player needs the room when it is open; without music he is at home.
         a.set_open(true);
         settle(&mut a);
-        assert_eq!(a.spot.2, 0.);
+        assert_eq!(a.at.spot.2, 0.);
         a.track = None;
         a.kuppo.look_at(200., 60.);
         settle(&mut a);
         (a.accent, a.wall) = ([0.62, 0.64, 1.0], [0.62, 0.64, 1.0]);
         save(&a, "kuppo-open");
         a.input(Input::Click(40, 40));
-        assert!(a.open && a.step(1. / 60.));
+        assert!(a.at.open && a.step(1. / 60.));
         (0..12).for_each(|_| _ = a.step(1. / 60.));
         save(&a, "kuppo-poked");
         a.set_open(false);
-        a.game = true;
+        a.at.game = true;
         settle(&mut a);
-        assert_eq!(a.spot.2, 0.);
+        assert_eq!(a.at.spot.2, 0.);
     }
 
     #[test]
@@ -2486,13 +2785,13 @@ mod tests {
         settle(&mut a);
         a.event(Event::Message(m("Chat", "Sam", "Are you coming tonight? We start at nine")));
         settle(&mut a);
-        assert!(a.w.x == MESSAGE.0 && a.h.x == MESSAGE.1 && a.f_message > 0.99);
+        assert!(a.at.w.x == MESSAGE.0 && a.at.h.x == MESSAGE.1 && a.at.f_message > 0.99);
         save(&a, "message");
         // The next from the same app takes its place; another app waits its turn.
         a.event(Event::Message(m("Mail", "Ana Example", "")));
         a.event(Event::Message(m("Chat", "Sam", "Bring the snacks please, and do not forget the drinks this time")));
         assert!(a.message.as_ref().unwrap().count == 2 && a.messages.len() == 1);
-        a.hover = Some((100., 20.));
+        a.at.hover = Some((100., 20.));
         settle(&mut a);
         save(&a, "message-over");
         // A click that comes too soon wasn't meant for it.
@@ -2501,25 +2800,25 @@ mod tests {
         assert!(a.tells_message());
         a.alert.as_mut().unwrap().since = Instant::now() - Duration::from_secs(1);
         a.input(Input::Click(345, 20));
-        assert!(!a.tells_message() && !a.open);
-        a.hover = None;
+        assert!(!a.tells_message() && !a.at.open);
+        a.at.hover = None;
         settle(&mut a);
         assert_eq!(a.message.as_ref().unwrap().app, "Mail");
         save(&a, "message-short");
         // A saved clip goes first, then the message is back.
         a.event(Event::Clip(None));
         settle(&mut a);
-        assert!(!a.tells_message() && a.w.x == 290.);
+        assert!(!a.tells_message() && a.at.w.x == 290.);
         a.alert = None;
         settle(&mut a);
         assert!(a.tells_message());
         // Nothing during a game, everything afterwards.
-        a.game = true;
+        a.at.game = true;
         settle(&mut a);
         a.event(Event::Message(m("Mail", "Bo", "Hello")));
         settle(&mut a);
         assert!(a.alert.is_none());
-        a.game = false;
+        a.at.game = false;
         settle(&mut a);
         assert!(a.tells_message() && a.message.as_ref().unwrap().count == 2);
         // An open notch is left alone.
@@ -2546,7 +2845,7 @@ mod tests {
         a.event(Event::Message(q(1, "npm run build && npm test", &["Allow", "Deny"])));
         settle(&mut a);
         let (_, places, tall) = a.asks.clone().unwrap();
-        assert!(a.h.x == tall && tall > MESSAGE.1 && places.len() == 2 && places.iter().all(|r| r.x + r.w <= a.w.x && r.y + r.h < tall));
+        assert!(a.at.h.x == tall && tall > MESSAGE.1 && places.len() == 2 && places.iter().all(|r| r.x + r.w <= a.at.w.x && r.y + r.h < tall));
         save(&a, "ask");
         // Too soon, and between the buttons, nothing happens.
         let at = |r: &Rect| ((r.x + r.w / 2.) as i32, (r.y + r.h / 2.) as i32);
