@@ -118,6 +118,10 @@ pub fn front_app() -> Option<String> {
 
 /// Whether Windows is set to show animations.
 pub fn animations() -> bool {
+    // Tests can't depend on this PC's setting: GitHub's machines have animations off.
+    if cfg!(test) {
+        return true;
+    }
     use windows::Win32::UI::WindowsAndMessaging::*;
     let mut on = windows::core::BOOL(1);
     unsafe {
