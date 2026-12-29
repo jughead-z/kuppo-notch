@@ -196,7 +196,7 @@ fn plan(whole: (u32, u32), secs: f64, limit: Option<u64>, audio_bits: u32) -> Pl
     // A little more than the clip was recorded with, as it is packed a second time.
     let full = Plan { size: fit(whole, (u32::MAX, u32::MAX)), fps: 60, bits: 12_000_000 };
     let Some(limit) = limit else { return full };
-    let room = (limit as f64 * 8. * 0.94 / secs.max(0.5) - audio_bits as f64).max(250_000.);
+    let room = (limit as f64 * 8. * 0.94 / secs.max(0.5) - audio_bits as f64).max(100_000.);
     let bits = room.min(full.bits as f64) as u32;
     let (most, fps) = match bits {
         9_000_000.. => ((u32::MAX, u32::MAX), 60),
@@ -205,6 +205,11 @@ fn plan(whole: (u32, u32), secs: f64, limit: Option<u64>, audio_bits: u32) -> Pl
         _ => ((854, 480), 30),
     };
     Plan { size: fit(whole, most), fps, bits }
+}
+/// The same with smaller pictures, for what stays too large however few bits it is given.
+fn shrunk(p: Plan, by: f64) -> Plan {
+    let less = |v: u32| (v as f64 * by) as u32;
+    Plan { size: fit(p.size, (less(p.size.0), less(p.size.1))), ..p }
 }
 
 fn video_type(sub: &GUID, p: Plan) -> Result<IMFMediaType> {
@@ -226,9 +231,10 @@ fn video_type(sub: &GUID, p: Plan) -> Result<IMFMediaType> {
 /// Writes what is between the two moments. `goes_on` hears how much is done, and stops it by answering false.
 /// With a limit, the copy is never larger than that.
 pub fn copy(from: &Path, to: &Path, (a, b): (f64, f64), limit: Option<u64>, goes_on: &mut dyn FnMut(f32) -> bool) -> Result<u64> {
-    let (mut squeeze, mut card, mut wanted) = (1., card(), true);
-    for _ in 0..4 {
-        let done = write(from, to, (a, b), limit.map(|l| (l as f64 * squeeze) as u64), card.as_ref(), &mut |p| {
+    let (mut squeeze, mut shrink, mut card, mut wanted) = (1., 1., card(), true);
+    let mut tried = false;
+    for _ in 0..5 {
+        let done = write(from, to, (a, b), limit.map(|l| (l as f64 * squeeze) as u64), shrink, card.as_ref(), &mut |p| {
             wanted = goes_on(p);
             wanted
         });
@@ -246,7 +252,15 @@ pub fn copy(from: &Path, to: &Path, (a, b): (f64, f64), limit: Option<u64>, goes
         };
         match limit {
             // Some encoders take more room than they were given.
-            Some(l) if bytes > l => squeeze *= l as f64 / bytes as f64 * 0.93,
+            Some(l) if bytes > l => {
+                let less = l as f64 / bytes as f64 * 0.93;
+                squeeze *= less;
+                // Fewer bits alone did not help, so there have to be fewer pixels.
+                if tried {
+                    shrink = (shrink * less.sqrt()).max(0.25);
+                }
+                tried = true;
+            }
             _ => return Ok(bytes),
         }
     }
@@ -254,12 +268,12 @@ pub fn copy(from: &Path, to: &Path, (a, b): (f64, f64), limit: Option<u64>, goes
     Err(fail("it stays too large"))
 }
 
-fn write(from: &Path, to: &Path, (a, b): (f64, f64), limit: Option<u64>, card: Option<&IMFDXGIDeviceManager>, goes_on: &mut dyn FnMut(f32) -> bool) -> Result<()> {
+fn write(from: &Path, to: &Path, (a, b): (f64, f64), limit: Option<u64>, shrink: f64, card: Option<&IMFDXGIDeviceManager>, goes_on: &mut dyn FnMut(f32) -> bool) -> Result<()> {
     unsafe {
         let r = reader(from, card)?;
         let sound = r.GetNativeMediaType(AUDIO, 0).ok();
         let audio_bits = sound.as_ref().and_then(|s| s.GetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND).ok()).unwrap_or(0) * 8;
-        let p = plan(size(&r)?, b - a, limit, audio_bits);
+        let p = shrunk(plan(size(&r)?, b - a, limit, audio_bits), shrink);
         r.SetCurrentMediaType(VIDEO, None, &video_type(&MFVideoFormat_NV12, p)?)?;
         if sound.is_some() {
             // Sound is taken over as it is.
@@ -480,6 +494,7 @@ pub mod tests {
         assert!(minute.size == (1280, 720) && minute.fps == 30 && (minute.bits + 192_000) as f64 * 60. / 8. < LIMIT as f64);
         assert_eq!((p(2560, 1440, 20., Some(LIMIT)).size, p(3440, 1440, 60., Some(LIMIT)).size), ((1920, 1080), (1280, 536)));
         assert_eq!(p(1366, 767, 5., Some(LIMIT)).size, (1366, 768));
+        assert_eq!((shrunk(minute, 1.), shrunk(minute, 0.5).size), (minute, (640, 360)));
     }
     /// How long a real clip takes: `NOTCH_CUT=<file>`.
     #[test]
