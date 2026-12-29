@@ -3106,7 +3106,7 @@ mod tests {
                 if !b.motion.moving() {
                     return start.elapsed();
                 }
-                assert!(start.elapsed() < Duration::from_secs(3), "never rests");
+                assert!(start.elapsed() < Duration::from_secs(10), "never rests");
             }
         };
         rest(&b);

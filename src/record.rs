@@ -3,7 +3,11 @@
 //!
 //! Sound is only ever what apps *play*: Discord alone (the people in the call), or everything,
 //! as picked by the user. This file never opens a microphone; the voice trigger lives in `voice.rs` and hands over nothing but a "save" signal.
-use crate::{Event, Tx, cursor::Cursor};
+use crate::{
+    Event, Tx,
+    cursor::Cursor,
+    messages::{Button, Message, Press},
+};
 use std::{
     collections::VecDeque,
     mem::ManuallyDrop,
@@ -165,8 +169,30 @@ impl Recorder {
                 log(&format!("clip failed: {e}"));
             }
             saving.store(false, Ordering::Relaxed);
-            tx.send(Event::Clip(r.ok()));
+            tx.send(Event::Clip(r.ok().map(|(path, secs)| Saved { face: crate::cut::face(&path, crate::taskbar::ICON), path, secs })));
         });
+    }
+}
+
+/// A new clip: where it is, its length in seconds, and a small square picture of it.
+pub struct Saved {
+    pub path: PathBuf,
+    pub secs: u32,
+    pub face: Option<Vec<u8>>,
+}
+/// Says so in the notch, with what one may want to do next.
+pub fn message(c: &Saved) -> Message {
+    let button = |label: &str, press| Button { label: label.into(), press };
+    let whole = format!("{}:{:02}", c.secs / 60, c.secs % 60);
+    Message {
+        app: "Clips".into(),
+        title: format!("Clip saved  \u{B7}  {whole}"),
+        text: "Cut it, or share it as it is.".into(),
+        icon: c.face.clone(),
+        count: 1,
+        heard: true,
+        buttons: vec![button("Cut and share", Press::Cut(c.path.clone())), button("Copy", Press::CopyFile(c.path.clone()))],
+        ..Default::default()
     }
 }
 
@@ -203,8 +229,8 @@ fn missing(what: &str) -> Error {
 
 // ---------------------------------------------------------------- saving
 
-/// Copies the compressed packets into an MP4 as they are; returns the clip length in seconds.
-fn write_clip(ring: Ring) -> Result<u32> {
+/// Copies the compressed packets into an MP4 as they are; returns the file and its length in seconds.
+fn write_clip(ring: Ring) -> Result<(PathBuf, u32)> {
     let first = ring.video.iter().position(|p| p.key).ok_or_else(|| missing("nothing recorded yet"))?;
     let video: Vec<_> = ring.video.iter().skip(first).collect();
     let (start, end) = (video[0].time, video.last().unwrap().time);
@@ -216,7 +242,7 @@ fn write_clip(ring: Ring) -> Result<u32> {
     if done.is_err() {
         let _ = std::fs::remove_file(&path);
     }
-    done.map(|_| ((end - start + SECOND / 2) / SECOND) as u32)
+    done.map(|_| (path, ((end - start + SECOND / 2) / SECOND) as u32))
 }
 
 fn mux(path: &Path, ring: &Ring, video: &[&Packet], audio: &[&Packet], start: i64) -> Result<()> {

@@ -8,6 +8,8 @@ use crate::{
     find::{File, List},
     glass::Glass,
     motion::{self, Motion},
+    mixer::{Mixer, Voice},
+    orders::{self, Mark, Order},
     panel::{Input as Line, Key},
     render::{Align::*, Font, Rect, Renderer, Rgb, WHITE},
     store::Store,
@@ -46,7 +48,9 @@ const NOTE: f32 = 28.;
 const ROOM: f32 = 26.;
 const APPS: usize = 4;
 const FILES: usize = 6;
-/// A sum, apps, files and the web.
+/// Bookmarks and copied things together, and how many files stay when there are many of those.
+const EXTRA: usize = 3;
+/// A sum or a command, apps, files and the web.
 const MOST: usize = 1 + APPS + FILES + 1;
 const DARK: Rgb = [0.043, 0.039, 0.055];
 
@@ -165,6 +169,8 @@ enum Ask {
 }
 enum Told {
     Apps(Vec<Found>),
+    /// The browsers' bookmarks, and the apps that make sound.
+    More(Vec<Mark>, Vec<Voice>),
     /// For the text with this number; whether there is a list of files yet.
     Files(u32, Vec<File>, bool),
     Icon(String, Option<Vec<u8>>),
@@ -174,6 +180,10 @@ enum Told {
 enum Hit {
     Plain(Row),
     File(File),
+    Order(Order),
+    Mark(Mark),
+    /// Its number in the clipboard list, and what it says.
+    Copied(u64, String),
 }
 
 /// Files of a kind share their picture; programs and shortcuts have their own.
@@ -197,6 +207,8 @@ struct Spot {
     shown: bool,
     line: Line,
     apps: Vec<Found>,
+    marks: Vec<Mark>,
+    voices: Vec<Voice>,
     files: Vec<File>,
     /// The number of the text now, and whether its files are still being looked for.
     turn: u32,
@@ -303,14 +315,28 @@ impl Spot {
         self.gather();
     }
     fn gather(&mut self) {
-        let mut plain = bar::rows(&self.apps, &self.line.string());
-        let web = plain.pop();
+        let text = self.line.string();
+        let mut first = orders::read(&text, &self.voices);
+        let mut plain = bar::rows(&self.apps, &text);
+        // The list of commands needs the room, and nobody looks for "?" on the web.
+        let web = plain.pop().filter(|_| !matches!(first[..], [Order::Begin(_), ..]));
         let mut apps = 0;
         plain.retain(|r| {
             apps += matches!(r, Row::App(_)) as usize;
             apps <= APPS
         });
-        self.rows = plain.into_iter().map(Hit::Plain).chain(self.files.iter().take(FILES).cloned().map(Hit::File)).chain(web.map(Hit::Plain)).collect();
+        // A whole command goes first; one that is only begun must not get in the way of an app.
+        let begun = if first.is_empty() { orders::begins(&text).filter(|_| apps < APPS) } else { None };
+        let mut more: Vec<Hit> = orders::find_marks(&self.marks, &text, 2).into_iter().map(Hit::Mark).collect();
+        more.extend(orders::copied(&text, 2).into_iter().map(|c| Hit::Copied(c.0, c.1)));
+        more.truncate(EXTRA);
+        first.truncate(MOST);
+        let rows = first.into_iter().map(Hit::Order).chain(plain.into_iter().map(Hit::Plain)).chain(begun.map(Hit::Order));
+        self.rows = rows.collect();
+        let room = MOST.saturating_sub(self.rows.len() + more.len() + 1);
+        self.rows.extend(self.files.iter().take(FILES.min(room)).cloned().map(Hit::File));
+        self.rows.extend(more);
+        self.rows.extend(web.map(Hit::Plain));
         self.row = self.row.min(self.rows.len().saturating_sub(1));
         for r in &self.rows {
             let (name, path) = match r {
@@ -331,6 +357,8 @@ impl Spot {
             "Looking through your files for the first time\u{2026}"
         } else if matches!(self.rows.get(self.row), Some(Hit::File(_))) {
             "Enter opens it. Ctrl+Enter shows where it is"
+        } else if matches!(self.rows.get(self.row), Some(Hit::Copied(..))) {
+            "Enter puts it where you were typing"
         } else {
             ""
         }
@@ -344,6 +372,10 @@ impl Spot {
         match t {
             Told::Apps(all) => {
                 self.apps = all;
+                self.gather();
+            }
+            Told::More(marks, voices) => {
+                (self.marks, self.voices) = (marks, voices);
                 self.gather();
             }
             Told::Files(turn, files, listed) => {
@@ -365,7 +397,11 @@ impl Spot {
 
     fn choose(&mut self, reveal: bool) {
         let Some(r) = self.rows.get(self.row).cloned() else { return };
-        let copies = matches!(r, Hit::Plain(Row::Sum(_)));
+        if let Hit::Order(Order::Begin(i)) = r {
+            self.line = Line::new(orders::ALL[i].0);
+            return self.look();
+        }
+        let copies = matches!(r, Hit::Plain(Row::Sum(_)) | Hit::Order(_) | Hit::Copied(..));
         self.close(copies);
         match r {
             Hit::File(f) if reveal => {
@@ -377,6 +413,9 @@ impl Spot {
             Hit::Plain(Row::App(f)) => taskbar::launch(&f.target, ""),
             Hit::Plain(Row::Sum(s)) => tools::copy(&s),
             Hit::Plain(Row::Web(s)) => bar::search_web(&s),
+            Hit::Order(o) => orders::give(o),
+            Hit::Mark(m) => system::open(&m.url),
+            Hit::Copied(id, _) => orders::give(Order::Paste(id)),
         }
     }
 
@@ -471,7 +510,7 @@ impl Spot {
         r.text("\u{E721}", Font::Icon, Center, Rect::new(panel.x + 17., line.y, 30., 40.), self.accent, a);
         if self.line.string().is_empty() {
             r.text("|", Font::Title, Left, Rect { x: line.x - 2., ..line }, WHITE, a * 0.8);
-            r.text("Search apps, files and folders", Font::Title, Left, Rect { x: line.x + 5., ..line }, WHITE, a * 0.45);
+            r.text("Search, or type ? for commands", Font::Title, Left, Rect { x: line.x + 5., ..line }, WHITE, a * 0.45);
         } else {
             r.text(&self.line.with_caret(), Font::Title, Left, line, WHITE, a);
         }
@@ -485,6 +524,13 @@ impl Spot {
                 Hit::Plain(Row::Sum(s)) => (Ok("\u{E8EF}"), format!("= {s}"), "", "Copy"),
                 Hit::Plain(Row::Web(s)) => (Ok("\u{E774}"), format!("Search the web for \u{201C}{s}\u{201D}"), "", ""),
                 Hit::File(f) => (Err(picture(f)), f.name.clone(), f.path.rsplit_once('\\').map_or("", |p| p.0), "Open"),
+                Hit::Mark(m) => (Ok("\u{E734}"), m.name.clone(), &m.url[..], "Open"),
+                Hit::Copied(_, s) => (Ok("\u{E8C8}"), s.clone(), "Copied earlier", "Paste"),
+                Hit::Order(o) => {
+                    let (icon, label, hint) = words(o);
+                    let below = if let Order::Begin(i) = o { orders::ALL[*i].2 } else { "" };
+                    (Ok(icon), label, below, hint)
+                }
             };
             match icon {
                 Ok(glyph) => r.text(glyph, Font::Icon, Center, pic, self.accent, a),
@@ -507,6 +553,29 @@ impl Spot {
         Ok((panel, a))
     }
 }
+/// A command's picture, what it is going to do, and what Enter means.
+fn words(o: &Order) -> (&'static str, String, &'static str) {
+    let icon = |i: usize| orders::ALL[i].1;
+    match o {
+        Order::Timer(n) => (icon(0), format!("Timer for {}", crate::clock(*n as f64)), "Start"),
+        Order::StopTimer => (icon(0), "Stop the timer".into(), "Stop"),
+        Order::Todo(t) => (icon(1), format!("To do: {t}"), "Add"),
+        Order::Note(t) => (icon(2), format!("Note: {t}"), "Add"),
+        Order::Focus if bar::FOCUS.load(Relaxed) => (icon(3), "Stop the focus round".into(), "Stop"),
+        Order::Focus => (icon(3), "Start a focus round".into(), "Start"),
+        Order::Mute(who, on) => {
+            let who = who.as_ref().map_or("everything", |w| &w.1);
+            if *on { (icon(4), format!("Mute {who}"), "Mute") } else { ("\u{E767}", format!("Unmute {who}"), "Unmute") }
+        }
+        Order::Mic(true) => ("\u{EC54}", "Mute the microphone everywhere".into(), "Mute"),
+        Order::Mic(false) => ("\u{E720}", "Turn the microphone on again".into(), "Unmute"),
+        Order::Clip => (icon(5), "Save the last minute as a clip".into(), "Save"),
+        Order::Colour => (icon(6), "Pick a colour from the screen".into(), "Pick"),
+        Order::Lock => (icon(7), "Lock this PC".into(), "Lock"),
+        Order::Begin(i) => (icon(*i), orders::ALL[*i].0.trim().into(), "Write"),
+        Order::Paste(_) => ("\u{E8C8}", String::new(), "Paste"),
+    }
+}
 /// The drawing surface in pixels: the tallest panel and the room around it.
 fn surface(scale: f32) -> (i32, i32) {
     let tall = HEAD + MOST as f32 * ROW + NOTE;
@@ -527,6 +596,8 @@ fn new_spot(view: HWND, hit: HWND, ask: mpsc::Sender<Ask>, want: mpsc::Sender<Op
         shown: false,
         line: Line::default(),
         apps: vec![],
+        marks: vec![],
+        voices: vec![],
         files: vec![],
         turn: 0,
         waits: false,
@@ -630,9 +701,14 @@ fn run() -> Result<()> {
         });
         std::thread::spawn(move || {
             system::use_com();
+            let mut mixer = Mixer::default();
             for w in wanted {
                 let _ = say.send(match w {
-                    None => Told::Apps(tools::apps()),
+                    None => {
+                        let _ = say.send(Told::More(orders::marks(), mixer.list()));
+                        tell(WAKE);
+                        Told::Apps(tools::apps())
+                    }
                     Some((name, path)) => {
                         let px = taskbar::icon(&path);
                         Told::Icon(name, px)
@@ -755,6 +831,31 @@ mod tests {
     }
 
     #[test]
+    fn commands_and_more() {
+        let (mut s, _asked) = spot();
+        let voice = |n: &str| Voice { key: n.into(), name: n.into(), open: String::new(), face: String::new(), volume: 1., mute: false, peak: 0., playing: true };
+        s.told(Told::More(vec![Mark { name: "Disk guide".into(), url: "https://example.org/disk".into() }], vec![voice("Discord")]));
+        write(&mut s, "mute dis");
+        assert_eq!(s.rows[0], Hit::Order(Order::Mute(Some(("Discord".into(), "Discord".into())), true)));
+        s.input(In::Key(Key::Escape));
+        // One that is only begun comes after the apps, and Enter writes the rest of the word.
+        write(&mut s, "tim");
+        assert_eq!(s.rows[0], Hit::Order(Order::Begin(0)));
+        s.input(In::Key(Key::Enter));
+        assert!(s.shown && s.line.string() == "timer ");
+        write(&mut s, "5");
+        assert_eq!(s.rows[0], Hit::Order(Order::Timer(300)));
+        s.input(In::Key(Key::Escape));
+        write(&mut s, "?");
+        assert!(s.rows.len() == orders::ALL.len() && s.rows.len() <= MOST);
+        s.input(In::Key(Key::Escape));
+        write(&mut s, "disk");
+        s.told(Told::Files(s.turn, (0..20).map(|i| file("a", &format!("{i}.txt"))).collect(), true));
+        assert!(s.rows.len() <= MOST && s.rows.contains(&Hit::Mark(s.marks[0].clone())) && matches!(s.rows.last(), Some(Hit::Plain(Row::Web(_)))));
+        assert!(((s.tall() + 2. * ROOM) as i32) <= surface(1.).1);
+    }
+
+    #[test]
     fn everything_has_room() {
         let (mut s, _asked) = spot();
         s.told(Told::Files(0, vec![], true));
@@ -797,9 +898,22 @@ mod tests {
             ("files", "cal", vec![file("Documents\\School", "Calculus notes.pdf"), file("Pictures", "Calendar 2026.png"), file("Documents", "Calls"), file("Documents\\Work\\Reports\\Archive of everything from the past years\\Even more", "Calibration report with a very long name that can't fit in one line at all.txt")], true, 2),
             ("first", "calc", vec![], false, 0),
             ("sum", "5 km to miles", vec![], true, 0),
+            ("commands", "?", vec![], true, 1),
+            ("timer", "timer 10", vec![], true, 0),
+            ("mute", "mute dis", vec![], true, 0),
+            ("marks", "cal", vec![file("Documents\\School", "Calculus notes.pdf")], true, 3),
         ] {
             s.line = Line::new(text);
+            if file_ == "mute" {
+                s.voices = vec![Voice { key: "d".into(), name: "Discord".into(), open: String::new(), face: String::new(), volume: 1., mute: false, peak: 0., playing: true }];
+            }
+            if file_ == "marks" {
+                s.marks = vec![Mark { name: "Calendar of the year".into(), url: "https://example.org/calendar".into() }];
+            }
             s.look();
+            if file_ == "marks" {
+                s.rows.insert(s.rows.len() - 1, Hit::Copied(1, "Call Sam about the calendar on Friday".into()));
+            }
             s.told(Told::Files(s.turn, files, listed));
             s.row = row.min(s.rows.len().saturating_sub(1));
             for row in &s.rows {

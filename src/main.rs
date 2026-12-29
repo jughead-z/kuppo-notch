@@ -7,6 +7,7 @@ mod buttons;
 mod calendar;
 mod copies;
 mod cursor;
+mod cut;
 mod detect;
 mod events;
 mod find;
@@ -14,6 +15,7 @@ mod glass;
 mod icons;
 mod ics;
 mod hats;
+mod inuse;
 mod kuppo;
 mod lyrics;
 mod media;
@@ -22,6 +24,7 @@ mod menu;
 mod mixer;
 mod motion;
 mod online;
+mod orders;
 mod panel;
 mod quick;
 mod quiet;
@@ -39,6 +42,7 @@ mod thumbs;
 mod tools;
 mod update;
 mod tray;
+mod trim;
 mod voice;
 
 use battery::{Battery, Slot};
@@ -80,8 +84,14 @@ pub enum Event {
     Mouse(Option<Slot>),
     /// "Notch clip it" was said.
     ClipIt,
-    /// A clip was written (its length in seconds) or failed.
-    Clip(Option<u32>),
+    /// A clip was written or failed.
+    Clip(Option<record::Saved>),
+    /// News for the card that cuts a clip, with its number.
+    Trim(u32, trim::Told),
+    /// The apps that use the microphone or the camera, and whether all microphones are muted.
+    InUse(Vec<inuse::Use>, bool),
+    /// The microphones were muted or not; nothing when that didn't work.
+    MicMuted(Option<bool>),
     /// What a connected service answered.
     Online(online::Service, std::result::Result<online::Card, String>),
     Apps(Vec<tools::Found>),
@@ -135,6 +145,9 @@ enum Input {
     Hotkey,
     ClipKey,
     CopiesKey,
+    MicKey,
+    /// Something was typed into the search for the notch to do.
+    Orders,
     /// From quick settings: pick a colour, start or stop a focus round.
     PickColour,
     /// The page that connects a calendar, asked for by the bar.
@@ -166,9 +179,15 @@ const SURFACE: (f32, f32) = (470., 640.);
 const PLAYER_TOP: f32 = 164.;
 const CLOCK_TOP: f32 = 86.;
 const STATUS: f32 = 42.;
+/// The row that says who uses the microphone, and its button from the left edge and wide.
+const USES: f32 = 38.;
+const MUTE: (f32, f32) = (280., 78.);
+/// What the light takes in the closed notch.
+const LIGHT: f32 = 13.;
 const LOW: [u8; 2] = [20, 10];
 const RED: Rgb = [1.0, 0.35, 0.32];
 const GREEN: Rgb = [0.35, 0.87, 0.47];
+const ORANGE: Rgb = [1.0, 0.62, 0.2];
 const NEUTRAL: Rgb = [0.55, 0.62, 0.78];
 /// The song's progress: left end, middle and length.
 const PROGRESS: (f32, f32, f32) = (70., 97., 240.);
@@ -284,6 +303,10 @@ struct Place {
     f_message: f32,
     /// The pointer is on the song's progress, or moves it.
     f_seek: f32,
+    /// An app uses the microphone or the camera.
+    f_light: f32,
+    /// A clip is being cut.
+    f_trim: f32,
     /// Where Kuppo is: from the left, size, how visible.
     spot: (f32, f32, f32),
 }
@@ -322,6 +345,8 @@ impl Place {
             f_volume: 0.,
             f_message: 0.,
             f_seek: 0.,
+            f_light: 0.,
+            f_trim: 0.,
             spot: (18., 0.9, 0.),
         })
     }
@@ -418,6 +443,13 @@ struct App {
     /// Follows the clipboard, while the user wants its list. With it goes its shortcut.
     watch: Option<copies::Watch>,
     copies_shortcut: bool,
+    mic_shortcut: bool,
+    /// Who uses the microphone or the camera, whether that shows, and whether nothing hears the user.
+    users: Vec<inuse::Use>,
+    light: bool,
+    mic_muted: bool,
+    /// The clip being cut. It takes the place of the widgets while the notch is open.
+    trim: Option<trim::Trim>,
     /// Small pictures of copied things that the renderer has.
     copy_pictures: std::collections::HashSet<String>,
     /// The same for files on the shelf.
@@ -537,6 +569,127 @@ impl App {
     /// How wide the notch must be for them. Very long lines move past instead.
     fn sung_room(&self, words: &str) -> f32 {
         (self.at.r.width(words, Font::Time) + 2.).clamp(70., 270.)
+    }
+
+    /// Someone may hear or see the user, or nobody can.
+    fn tells_use(&self) -> bool {
+        self.mic_muted || self.light && !self.users.is_empty()
+    }
+    /// What it says in the open notch, and what the button does. A camera can only be stopped in its app.
+    fn use_words(&self) -> (String, &'static str) {
+        let shown: &[inuse::Use] = if self.light { &self.users } else { &[] };
+        let Some(first) = shown.first() else { return ("The microphone is muted".into(), "Unmute") };
+        let (mic, cam) = (shown.iter().any(|u| u.mic), shown.iter().any(|u| u.cam));
+        let who = if shown.len() > 1 { format!("{} and {} more", first.app, shown.len() - 1) } else { first.app.clone() };
+        let what = match (mic && !self.mic_muted, cam) {
+            (true, true) => "camera and microphone on",
+            (_, true) => "camera on",
+            (true, false) => "microphone on",
+            (false, false) => "can't hear you",
+        };
+        (format!("{who}  \u{B7}  {what}"), if self.mic_muted { "Unmute" } else if mic { "Mute" } else { "Settings" })
+    }
+    /// A camera matters more than a microphone that hears nothing.
+    fn use_colour(&self) -> Rgb {
+        if self.light && self.users.iter().any(|u| u.cam) { GREEN } else if self.mic_muted { RED } else { ORANGE }
+    }
+    fn on_mute(&self, p: (f32, f32)) -> bool {
+        let top = self.panel_top() + self.panel.height() + STATUS - 4.;
+        self.at.open && self.trim.is_none() && self.tells_use() && Rect::new(MUTE.0, top, MUTE.1, 28.).contains(p)
+    }
+    /// Shows the card that cuts this clip.
+    fn cut(&mut self, path: std::path::PathBuf) {
+        self.trim = Some(trim::Trim::new(path, self.at.scale, self.tx.clone()));
+        self.set_open(true);
+    }
+    fn stop_cutting(&mut self) {
+        if self.trim.take().is_some() {
+            for name in trim::pictures() {
+                each(&mut self.at, &mut self.others).for_each(|p| p.r.remove_image(&name));
+            }
+        }
+    }
+    fn press_trim(&mut self, x: i32, y: i32) {
+        let p = self.local(x, y);
+        let Some(t) = &mut self.trim else { return };
+        match t.at(p) {
+            Some(part @ (trim::Part::View | trim::Part::From | trim::Part::To)) => {
+                t.grab = Some(part);
+                self.grabbed_at = (x, y);
+                unsafe { SetCapture(self.at.hit) };
+            }
+            Some(trim::Part::Copy) => t.then = Some(trim::Then::Copy),
+            Some(trim::Part::Save) => t.then = Some(trim::Then::Save),
+            Some(trim::Part::Fit) => t.switch_fit(),
+            Some(trim::Part::Leave) => self.set_open(false),
+            None => {}
+        }
+    }
+    /// Does what was asked for once the copy is there. True while something is still to come.
+    fn step_trim(&mut self) -> bool {
+        let Some(t) = &mut self.trim else { return false };
+        let waits = t.step();
+        if t.stuck() {
+            t.then = None;
+        }
+        let (Some(then), Some(file)) = (t.then, t.ready().map(|r| r.0.to_path_buf())) else { return waits };
+        t.then = None;
+        let (ok, good, bad) = match then {
+            trim::Then::Copy => (copies::give(&copies::What::Files(vec![file.to_string_lossy().to_string()])), "Clip copied. Paste it anywhere", "The clipboard is busy. Try again"),
+            trim::Then::Save => (t.keep().is_ok(), "Saved with your clips", "It can't be saved there"),
+        };
+        self.queue.push_front(if ok { (good.into(), Kind::Good) } else { (bad.into(), Kind::Warning) });
+        self.set_open(false);
+        true
+    }
+
+    /// Something typed into the search.
+    fn obey(&mut self, o: orders::Order) {
+        use orders::Order::*;
+        let told = match o {
+            Timer(n) => {
+                self.panel.act(panel::Act::TimerStart(n));
+                Ok(format!("Timer set  \u{B7}  {}", clock(n as f64)))
+            }
+            StopTimer => {
+                self.panel.act(panel::Act::TimerStop);
+                Ok("Timer stopped".into())
+            }
+            Todo(t) => self.panel.add_todo(t).map(|_| "Added to your to-dos".into()),
+            Note(t) => self.panel.add_note(&t).map(|_| "Added to your notes".into()),
+            Focus => return self.input(Input::Focus),
+            Colour => return self.input(Input::PickColour),
+            Clip => return self.clip(),
+            Mic(on) => return inuse::mute_soon(self.tx.clone(), Some(on)),
+            Mute(None, on) => {
+                let v = taskbar::volume().map_or(0.5, |v| v.0);
+                taskbar::set_volume(v, on);
+                return self.event(Event::Volume(v, on));
+            }
+            Mute(Some((key, name)), on) => {
+                std::thread::spawn(move || {
+                    system::use_com();
+                    mixer::mute(&key, on);
+                });
+                Ok(format!("{name} {}", if on { "is muted" } else { "can be heard again" }))
+            }
+            Lock => {
+                if let Some(p) = system::program("rundll32.exe") {
+                    let _ = std::process::Command::new(p).arg("user32.dll,LockWorkStation").spawn();
+                }
+                return;
+            }
+            Paste(id) => {
+                self.panel.act(panel::Act::Paste(id));
+                return self.after_panel();
+            }
+            Begin(_) => return,
+        };
+        self.queue.push_back(match told {
+            Ok(t) => (t, Kind::Good),
+            Err(t) => (t.to_string(), Kind::Warning),
+        });
+        self.after_panel();
     }
 
     /// The volume shows now; anything there is to say goes first.
@@ -685,7 +838,10 @@ impl App {
             return (90., 0., 4.);
         }
         if self.at.open {
-            return (380., self.panel_top() + self.panel.height() + STATUS, 28.);
+            if self.trim.is_some() {
+                return (380., trim::TALL, 28.);
+            }
+            return (380., self.panel_top() + self.panel.height() + STATUS + if self.tells_use() { USES } else { 0. }, 28.);
         }
         if self.lands() {
             return LANDING;
@@ -700,10 +856,10 @@ impl App {
             return (216., 34., 15.);
         }
         if self.at.game {
-            return (58., 18., 8.);
+            return (if self.tells_use() { 58. + LIGHT } else { 58. }, 18., 8.);
         }
         let timing = self.panel.badge().is_some();
-        let more = if self.has_kuppo { 26. } else { 0. };
+        let more = if self.has_kuppo { 26. } else { 0. } + if self.tells_use() { LIGHT } else { 0. };
         let (w, h) = if let Some((words, ..)) = self.sung() { (82. + self.sung_room(words), 32.) } else if self.playing() { (176., 32.) } else if timing { (112., 30.) } else { (92., 28.) };
         if self.at.hover.is_some() { (w + more + 8., h + 3., 14.) } else { (w + more, h, 13.) }
     }
@@ -715,7 +871,7 @@ impl App {
             return old;
         }
         if self.at.open {
-            return if self.track.is_some() { old } else { (40., 1.55, 1.) };
+            return if self.track.is_some() || self.trim.is_some() { old } else { (40., 1.55, 1.) };
         }
         if self.lands() {
             return (46., 2.1, 1.);
@@ -809,6 +965,9 @@ impl App {
         }
         self.update_keyboard();
         self.follow_copies();
+        if let Some(p) = self.panel.cut.take() {
+            self.cut(p);
+        }
         self.kuppo.wears = self.panel.store.together.wears;
         bar::FOCUS.store(self.panel.store.focus.timer.is_some(), Ordering::Relaxed);
         if let Some(what) = self.panel.paste.take()
@@ -844,6 +1003,13 @@ impl App {
             each(&mut self.at, &mut self.others).for_each(|p| p.r.remove_image(old));
         }
         self.copy_pictures = now;
+        // The search finds them as well.
+        let text = |i: &copies::Item| match &i.what {
+            copies::What::Text(t) => Some(t.clone()),
+            copies::What::Files(f) => Some(f.join(" ")),
+            copies::What::Picture { .. } => None,
+        };
+        orders::share(if on { self.panel.copies.all.iter().filter_map(|i| Some((i.id, i.label(), text(i)?))).collect() } else { vec![] });
     }
 
     /// Gives the renderer the icons of the files on the shelf, and Kuppo something to hold.
@@ -872,6 +1038,14 @@ impl App {
             let _ = ReleaseCapture();
         }
         let things = self.panel.grabbed(what);
+        if self.drag_things(&things) {
+            self.panel.taken(&things);
+            self.follow_shelf();
+            self.kuppo.poke();
+        }
+    }
+    /// True when someone took them.
+    fn drag_things(&mut self, things: &[shelf::Thing]) -> bool {
         // Out of the way first: what is under the open notch may be where it goes. Nothing moves while Windows drags.
         self.set_open(false);
         let (start, mut last) = (Instant::now(), Instant::now());
@@ -882,12 +1056,9 @@ impl App {
             let _ = self.draw();
             std::thread::sleep(Duration::from_millis(5));
         }
-        if shelf::drag(self.at.hit, &things) {
-            self.panel.taken(&things);
-            self.follow_shelf();
-            self.kuppo.poke();
-        }
+        let taken = shelf::drag(self.at.hit, things);
         self.at.hover = None;
+        taken
     }
 
     fn panel_top(&self) -> f32 {
@@ -925,6 +1096,9 @@ impl App {
         self.at.hover = None;
         self.stop_seeking();
         if open { self.panel.opened() } else { self.panel.closed() }
+        if !open {
+            self.stop_cutting();
+        }
         self.update_keyboard();
         // Listen for clicks elsewhere only while open.
         let d = RAWINPUTDEVICE {
@@ -1005,10 +1179,16 @@ impl App {
                         && (m.ask == 0 || a.since.elapsed() > Duration::from_millis(800))
                     {
                         messages::press(m, &m.buttons[i]);
-                        let updates = m.buttons[i].press == messages::Press::Update;
+                        let press = m.buttons[i].press.clone();
                         self.alert = None;
-                        if updates {
-                            self.update();
+                        match press {
+                            messages::Press::Update => self.update(),
+                            messages::Press::Cut(p) => self.cut(p),
+                            messages::Press::CopyFile(p) => {
+                                let done = copies::give(&copies::What::Files(vec![p.to_string_lossy().to_string()]));
+                                self.queue.push_front(if done { ("Clip copied. Paste it anywhere".into(), Kind::Good) } else { ("The clipboard is busy. Try again".into(), Kind::Warning) });
+                            }
+                            _ => {}
                         }
                     }
                     return;
@@ -1025,6 +1205,26 @@ impl App {
                     && let Some(m) = &self.message
                 {
                     if m.open == REMINDER { self.open_calendar() } else { messages::open(m) }
+                }
+            }
+            Input::Click(x, y) if self.at.open && self.trim.is_some() => self.press_trim(x, y),
+            Input::Click(x, y) if self.on_mute(self.local(x, y)) => {
+                if self.use_words().1 == "Settings" {
+                    inuse::open_settings(true);
+                    self.set_open(false);
+                } else {
+                    inuse::mute_soon(self.tx.clone(), Some(!self.mic_muted));
+                }
+            }
+            Input::Release if self.trim.as_ref().is_some_and(|t| t.grab.is_some()) => {
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                if let Some(t) = &mut self.trim
+                    && t.grab.take() == Some(trim::Part::View)
+                {
+                    system::open(&t.path().to_string_lossy());
+                    self.set_open(false);
                 }
             }
             Input::Click(x, y) => {
@@ -1091,6 +1291,8 @@ impl App {
                 self.check_game(true);
             }
             Input::ClipKey => self.clip(),
+            Input::MicKey => inuse::mute_soon(self.tx.clone(), None),
+            Input::Orders => orders::given().into_iter().for_each(|o| self.obey(o)),
             Input::CopiesKey => {
                 let show = self.panel.go_to_copies(self.at.open);
                 self.set_open(show);
@@ -1109,8 +1311,13 @@ impl App {
                 self.open_calendar();
                 self.panel.add_link();
             }
-            Input::Wheel(by) if self.at.open => self.panel.wheel(by),
+            Input::Wheel(by) if self.at.open && self.trim.is_none() => self.panel.wheel(by),
             Input::Wheel(_) => {}
+            Input::Key(k) if self.trim.is_some() => match (k, &mut self.trim) {
+                (Key::Escape, _) => self.set_open(false),
+                (Key::Enter, Some(t)) => t.then = Some(trim::Then::Copy),
+                _ => {}
+            },
             Input::Key(k) => {
                 if !self.panel.key(k) && k == Key::Escape {
                     self.set_open(false);
@@ -1140,6 +1347,27 @@ impl App {
                     && let Some(a) = self.panel.grab.take()
                 {
                     self.drag_out(a);
+                }
+            }
+            Input::Move(x, y) if self.trim.as_ref().is_some_and(|t| t.grab.is_some()) => {
+                let p = self.local(x, y);
+                let far = (x - self.grabbed_at.0).abs().max((y - self.grabbed_at.1).abs()) as f32 > 5. * self.at.scale;
+                let Some(t) = &mut self.trim else { return };
+                if t.grab != Some(trim::Part::View) {
+                    // A click alone moves nothing.
+                    if far {
+                        self.grabbed_at = (i32::MIN / 2, 0);
+                        t.pull(p.0);
+                    }
+                } else if far {
+                    t.grab = None;
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    if let Some((file, _)) = t.ready() {
+                        let things = [shelf::Thing::File(file.to_string_lossy().to_string())];
+                        self.drag_things(&things);
+                    }
                 }
             }
             Input::Move(x, y) => {
@@ -1216,7 +1444,13 @@ impl App {
             item(411, "", "Relaxed: if it keeps missing you").pick(relaxed),
         ];
         let (mic, out) = (voice::chosen(), sound::chosen_output());
-        let mut hear = vec![note("Microphone for \u{201C}notch clip it\u{201D}"), item(100, "", "Automatic").pick(mic.is_none())];
+        let mut hear = vec![
+            item(32, "\u{EC54}", "Mute the microphone everywhere").hint(if self.mic_shortcut { "Ctrl+Alt+M" } else { "" }).switch(self.mic_muted),
+            item(33, "\u{E7B3}", "Show who uses the mic or camera").switch(self.light),
+            note("From Windows' own list. Nothing is listened to"),
+            line(),
+            note("Microphone for \u{201C}notch clip it\u{201D}"), item(100, "", "Automatic").pick(mic.is_none()),
+        ];
         hear.extend(mics.iter().take(199).enumerate().map(|(i, d)| item(101 + i, "", d.name.clone()).pick(mic.as_ref() == Some(&d.id))));
         hear.extend([
             note("Where \u{201C}clip saved\u{201D} plays"),
@@ -1333,6 +1567,15 @@ impl App {
                 if before != switch::wanted() {
                     if on { switch::start() } else { switch::stop() }
                 }
+            }
+            32 => {
+                if let Some(on) = inuse::mute(None) {
+                    self.mic_muted = on;
+                }
+            }
+            33 => {
+                self.light = !self.light;
+                system::set_setting("UseLight", self.light);
             }
             22 => {
                 self.has_kuppo = !self.has_kuppo;
@@ -1464,6 +1707,10 @@ impl App {
             self.set_open(false);
             self.turn_to(|p| p.view == base);
         }
+        // Its pictures go with the old surface.
+        if self.trim.is_some() {
+            self.set_open(false);
+        }
         self.at.settle_on(screens[0])?;
         while self.others.len() + 1 > screens.len().max(1) {
             self.others.pop().into_iter().for_each(Place::close);
@@ -1544,23 +1791,55 @@ impl App {
             Event::ClipIt if cooling(self.saved, Instant::now()) => {}
             Event::ClipIt => self.clip(),
             Event::Clip(done) => {
-                if done.is_some() {
+                if let Some(c) = &done {
                     self.saved = Some(Instant::now());
                     self.panel.store.together.clips += 1;
                     self.panel.save();
                     sound::chime();
-                }
-                let alert = match done {
-                    Some(s) => (format!("Clip saved  ·  {}", clock(s as f64)), Kind::Good),
-                    None => ("Couldn't save the clip".into(), Kind::Warning),
-                };
-                // Hidden in a game, the sound is enough; what went wrong is still told afterwards.
-                if self.all_hidden() && done.is_some() {
+                    let text = format!("Clip saved  \u{B7}  {}", clock(c.secs as f64));
+                    let mut m = record::message(c);
+                    // Several from one game are one message, about the last.
+                    m.count += self.messages.iter().find(|w| w.app == m.app).map_or(0, |w| w.count);
+                    self.messages.retain(|w| w.app != m.app);
+                    let shows = self.at.open || !self.in_game();
+                    if shows {
+                        // Confirm right away, ahead of anything waiting.
+                        self.drop_alert();
+                        self.messages.retain(|w| w.app != m.app);
+                        self.flash = 1.;
+                    }
+                    self.messages.push_front(m);
+                    // Hidden in a game, the sound is enough.
+                    if shows || self.all_hidden() {
+                        return;
+                    }
+                    self.drop_alert();
+                    self.queue.push_front((text, Kind::Good));
                     return;
                 }
-                // Confirm right away, ahead of anything waiting.
                 self.drop_alert();
-                self.queue.push_front(alert);
+                self.queue.push_front(("Couldn't save the clip".into(), Kind::Warning));
+            }
+            Event::Trim(id, told) => {
+                if let Some(t) = self.trim.as_mut().filter(|t| t.id == id) {
+                    t.told(told, &mut |name, p| each(&mut self.at, &mut self.others).for_each(|place| place.r.add_picture(name, &p.px, p.size)));
+                }
+            }
+            Event::InUse(all, muted) => (self.users, self.mic_muted) = (all, muted),
+            Event::MicMuted(now) => {
+                self.mic_muted = now.unwrap_or(self.mic_muted);
+                if self.all_hidden() {
+                    messages::ping();
+                } else if self.at.open && now.is_some() {
+                    // The open notch says so itself.
+                } else {
+                    self.drop_alert();
+                    self.queue.push_front(match now {
+                        Some(true) => ("Microphone muted".into(), Kind::Good),
+                        Some(false) => ("Microphone on".into(), Kind::Good),
+                        None => ("No microphone could be muted".into(), Kind::Warning),
+                    });
+                }
             }
             Event::Answered(id) => {
                 self.messages.retain(|m| m.ask != id);
@@ -1690,6 +1969,7 @@ impl App {
         if self.volume.is_some_and(|v| Instant::now() >= v.2) {
             self.volume = None;
         }
+        let cutting = self.step_trim();
         let line = self.sung().map(|s| s.2);
         self.line = if line == self.line.0 { (line, (self.line.1 + dt).min(1.)) } else { (line, 0.) };
         self.kuppo.sings = if line.is_some() { self.wave.iter().sum::<f32>() / self.wave.len() as f32 } else { 0. };
@@ -1712,7 +1992,7 @@ impl App {
         moving |= ease(&mut self.flash, 0., 1.7, dt);
         moving |= ease(&mut self.pop, 0., 7., dt);
         moving |= ease(&mut self.pressed.1, 0., 9., dt);
-        moving |= self.panel.moving();
+        moving |= self.panel.moving() | cutting;
         if self.places().any(|p| p.spot.2 > 0.) {
             let mood = self.mood();
             let over = self.places().filter(|p| p.spot.2 > 0.).find_map(|p| p.hover.map(|(x, y)| (x - p.spot.0, y - p.h.x.min(80.) / 2.)));
@@ -1752,6 +2032,8 @@ impl App {
         let loud = on(self.tells_volume());
         let seeking = self.at.open && (self.seek.is_some() || self.at.hover.is_some_and(|p| self.progress_at(p).is_some()));
         let badge = self.panel.badge().is_some();
+        let light = on(self.tells_use() && !self.at.open && !self.at.landing && self.alert.is_none() && !self.tells_volume() && !self.tucked());
+        let trims = on(self.trim.is_some());
         let spot = self.kuppo_spot();
         let (sings, at) = (self.line.0.is_some(), &mut self.at);
         moving |= ease(&mut at.f_open, on(at.open), if at.open { 11. } else { 20. }, dt);
@@ -1765,6 +2047,8 @@ impl App {
         moving |= ease(&mut at.f_badge, on(badge), 10., dt);
         moving |= ease(&mut at.f_tuck, tuck, 14., dt);
         moving |= ease(&mut at.f_volume, loud, 14., dt);
+        moving |= ease(&mut at.f_light, light, 14., dt);
+        moving |= ease(&mut at.f_trim, trims, 16., dt);
         moving |= ease(&mut at.f_seek, on(seeking), 16., dt);
         moving |= ease(&mut at.spot.2, spot.2, 14., dt);
         if at.spot.2 < 0.02 {
@@ -1809,7 +2093,8 @@ impl App {
         }
         r.notch(shape, self.at.rad.x, shadow, edge, strength, light)?;
         r.clip(shape);
-        let open = ((self.at.f_open - 0.35) / 0.65).clamp(0., 1.);
+        let full = ((self.at.f_open - 0.35) / 0.65).clamp(0., 1.);
+        let open = full * (1. - self.at.f_trim);
         let landing = self.at.f_land * (1. - self.at.f_open);
         let closed = (1. - self.at.f_open * 3.).clamp(0., 1.) * (1. - self.at.f_land) * (1. - self.at.f_tuck) * (h / 16.).clamp(0., 1.);
 
@@ -1822,6 +2107,9 @@ impl App {
         let ring = self.at.f_badge * (1. - self.at.f_music) * (1. - self.at.f_game);
         let side = if self.has_kuppo { 26. } else { 0. };
         r.ring(x + 19. + side, h / 2., 6.5, 2.6, self.panel.badge_part(), self.accent, plain * ring);
+        // The light has the right end for itself.
+        let inner = w - LIGHT * self.at.f_light * (1. - self.at.f_open);
+        let shape = Rect { w: inner, ..shape };
         let words = Rect { x: shape.x + 9. * ring + 0.45 * side * (1. - self.at.f_game), ..shape };
         r.text(label, Font::Time, Center, words, ink, plain * (1. - self.at.f_game));
         r.text(label, Font::Tiny, Center, shape, ink, plain * self.at.f_game * 0.85);
@@ -1839,6 +2127,7 @@ impl App {
             }
             None => {}
         }
+        let shape = Rect { w, ..shape };
         self.draw_message(shape, closed * self.at.f_message);
         if landing > 0.01 {
             let side = if self.has_kuppo { 86. } else { 26. };
@@ -1861,7 +2150,7 @@ impl App {
         let sing = closed * self.at.f_words * self.at.f_music * (1. - self.at.f_warn) * (1. - self.at.f_volume) * (1. - self.at.f_message) * (1. - self.at.f_song);
         if sing > 0.01 && let Some((words, part, _)) = self.sung() {
             let left = x + if self.has_kuppo { 66. } else { 40. };
-            let room = x + w - 38. - left;
+            let room = x + inner - 38. - left;
             let over = (self.at.r.width(words, Font::Time) + 4. - room).max(0.);
             let new = motion::out(self.line.1 / 0.28);
             r.clip(Rect::new(left - 2., 0., room + 4., h));
@@ -1870,7 +2159,20 @@ impl App {
             r.unclip();
         }
         let small = (1. - self.at.f_land) * self.at.f_music * (1. - self.at.f_warn) * (1. - self.at.f_volume) * (1. - self.at.f_message);
-        self.bars(x + w - 30., h / 2., closed * small);
+        self.bars(x + inner - 30., h / 2., closed * small);
+        let lit = closed * self.at.f_light;
+        if lit > 0.01 {
+            let (cx, r_) = (x + w - LIGHT + 1. - 3. * (1. - self.at.f_game), if self.at.f_game > 0.5 { 2.6 } else { 3.4 });
+            let c = self.use_colour();
+            let dot = Rect::new(cx - r_, h / 2. - r_, 2. * r_, 2. * r_);
+            if c == RED {
+                // An empty circle: nobody hears anything.
+                r.outline(dot, r_, c, lit, 1.6);
+            } else {
+                r.round(Rect::new(dot.x - 2., dot.y - 2., dot.w + 4., dot.h + 4.), r_ + 2., c, lit * 0.25);
+                r.round(dot, r_, c, lit);
+            }
+        }
 
         // The cover travels between its collapsed and open positions.
         if let Some(t) = &self.track {
@@ -1878,7 +2180,7 @@ impl App {
             let side = lerp(20., 56., o);
             let cover = Rect::new(x + lerp(10., 22., o), lerp((h - 20.) / 2., 18., o), side, side);
             r.squish(cover, 1. - 0.3 * self.pop);
-            r.cover(cover, lerp(5., 11., o), small.max(open) * (1. - 0.7 * self.pop));
+            r.cover(cover, lerp(5., 11., o), (small * (1. - self.at.f_open)).max(open) * (1. - 0.7 * self.pop));
             r.unsquish();
             self.draw_player(t, x, open)?;
         } else {
@@ -1892,10 +2194,14 @@ impl App {
             r.text(&self.date, Font::Body, Left, Rect::new(x + 22. + side, 43., room, 20.), WHITE, open * 0.6);
         }
         let hover = self.at.hover.filter(|_| self.at.open).map(|p| (p.0 + (SURFACE.0 - self.target().0) / 2., p.1));
-        if self.at.open || open > 0. {
+        if open > 0.01 || self.at.open && self.trim.is_none() {
             self.panel.draw(r, (x, self.panel_top()), hover, self.accent, open);
         }
         self.draw_status(x, w, open);
+        self.draw_use(x, open);
+        if let Some(t) = &self.trim {
+            t.draw(r, x, self.at.hover, self.accent, full * self.at.f_trim);
+        }
         let middle = lerp(h / 2. + 1.5, 41., self.at.f_open);
         self.kuppo.draw(r, (x + self.at.spot.0, middle), self.at.spot.1, self.accent, self.at.spot.2 * (h / 26.).clamp(0., 1.));
         r.unclip();
@@ -2043,6 +2349,23 @@ impl App {
         }
     }
 
+    /// Who uses the microphone or the camera, and the button that mutes it.
+    fn draw_use(&self, x: f32, a: f32) {
+        if !self.tells_use() || a < 0.01 {
+            return;
+        }
+        let r = &self.at.r;
+        let top = self.panel_top() + self.panel.height() + STATUS - 4.;
+        let (says, does) = self.use_words();
+        let c = self.use_colour();
+        r.round(Rect::new(x + 14., top - 2., 352., 32.), 16., c, a * 0.13);
+        r.round(Rect::new(x + 26., top + 10., 8., 8.), 4., c, a);
+        r.text(&says, Font::Time, Left, Rect::new(x + 44., top, 230., 28.), WHITE, a);
+        let b = Rect::new(x + MUTE.0 + 4., top + 2., MUTE.1 - 2., 24.);
+        r.round(b, 12., WHITE, a * if self.at.hover.is_some_and(|p| self.on_mute(p)) { 0.28 } else { 0.16 });
+        r.text(does, Font::Time, Center, b, WHITE, a);
+    }
+
     /// Music bars that follow how loud it is.
     fn bars(&self, x: f32, cy: f32, a: f32) {
         for (i, v) in self.wave.iter().enumerate() {
@@ -2140,9 +2463,11 @@ extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_HOTKEY => from(match wp.0 {
             2 => Input::ClipKey,
             3 => Input::CopiesKey,
+            4 => Input::MicKey,
             5 => Input::PickColour,
             6 => Input::Focus,
             7 => Input::Calendar,
+            8 => Input::Orders,
             _ => Input::Hotkey,
         }),
         WM_DISPLAYCHANGE | WM_DPICHANGED => from(Input::Display),
@@ -2188,6 +2513,11 @@ fn new_app(windows: (HWND, HWND), tx: Tx, commands: mpsc::Sender<Command>, liste
         voice: listen,
         watch: None,
         copies_shortcut: false,
+        mic_shortcut: false,
+        users: vec![],
+        light: inuse::wanted(),
+        mic_muted: false,
+        trim: None,
         copy_pictures: Default::default(),
         shelf_pictures: Default::default(),
         line: (None, 0.),
@@ -2274,7 +2604,10 @@ fn main() -> Result<()> {
 
         let (commands, command_rx) = mpsc::channel();
         let mut app = new_app((view, hit), Tx(tx.clone()), commands, listen, (shortcut, clip_shortcut), system::setting("Clips") && !trial)?;
+        app.mic_shortcut = RegisterHotKey(Some(view), 4, keys, VK_M.0 as u32).is_ok();
         media::spawn(Tx(tx.clone()), command_rx);
+        inuse::spawn(Tx(tx.clone()));
+        std::thread::spawn(cut::tidy);
         sound::watch_volume(Tx(tx.clone()));
         app.update_voice();
         app.follow_copies();
@@ -2467,6 +2800,124 @@ mod tests {
         if let Some(d) = std::env::var_os("NOTCH_PICTURES") {
             std::fs::write(std::path::PathBuf::from(d).join(format!("notch-{name}.raw")), px).unwrap();
         }
+    }
+
+    #[test]
+    fn shows_who_listens() {
+        let (mut a, _told) = test_app();
+        let u = |app: &str, mic, cam| inuse::Use { app: app.into(), mic, cam };
+        settle(&mut a);
+        let plain = a.at.w.x;
+        a.light = true;
+        a.event(Event::InUse(vec![u("Discord", true, false)], false));
+        settle(&mut a);
+        assert!(a.at.w.x == plain + LIGHT && a.at.f_light == 1.);
+        assert_eq!(a.use_words(), ("Discord  \u{B7}  microphone on".into(), "Mute"));
+        save(&a, "mic-dot");
+        a.has_kuppo = true;
+        a.track = Some(song(30.));
+        settle(&mut a);
+        save(&a, "mic-dot-music");
+        (a.track, a.has_kuppo) = (None, false);
+        a.at.game = true;
+        settle(&mut a);
+        save(&a, "mic-dot-game");
+        a.at.game = false;
+        a.set_open(true);
+        settle(&mut a);
+        save(&a, "mic-open");
+        let y = a.panel_top() + a.panel.height() + STATUS + 8.;
+        assert!(a.at.f_light == 0. && a.on_mute((300., y)) && !a.on_mute((100., y)));
+        a.event(Event::InUse(vec![u("Camera", false, true), u("Discord", true, true)], true));
+        assert_eq!(a.use_words(), ("Camera and 1 more  \u{B7}  camera on".into(), "Unmute"));
+        assert_eq!(a.use_colour(), GREEN);
+        settle(&mut a);
+        save(&a, "mic-open-camera");
+        a.event(Event::InUse(vec![], true));
+        assert!(a.use_words().0 == "The microphone is muted" && a.use_colour() == RED);
+        a.set_open(false);
+        a.event(Event::MicMuted(Some(true)));
+        settle(&mut a);
+        assert!(a.alert.is_some() && a.at.f_light == 0.);
+        a.alert = None;
+        settle(&mut a);
+        save(&a, "mic-muted");
+        a.event(Event::InUse(vec![u("Discord", true, false)], false));
+        // Switched off, only a muted microphone still shows.
+        a.light = false;
+        settle(&mut a);
+        assert_eq!(a.at.w.x, plain);
+    }
+
+    #[test]
+    fn clips_are_offered_and_cut() {
+        let (mut a, _told) = test_app();
+        let clip = |n: &str| record::Saved { path: n.into(), secs: 58, face: None };
+        a.event(Event::Clip(Some(clip("C:\\none\\Clip 1.mp4"))));
+        settle(&mut a);
+        assert!(a.tells_message() && a.message.as_ref().is_some_and(|m| m.buttons.len() == 2 && m.title.ends_with("0:58")));
+        save(&a, "clip-saved");
+        // The second in a row takes its place.
+        a.event(Event::Clip(Some(clip("C:\\none\\Clip 2.mp4"))));
+        settle(&mut a);
+        assert!(a.tells_message() && a.messages.is_empty());
+        assert_eq!(a.message.as_ref().unwrap().buttons[0].press, messages::Press::Cut("C:\\none\\Clip 2.mp4".into()));
+        a.alert.as_mut().unwrap().since = Instant::now() - Duration::from_secs(1);
+        let b = a.asks.as_ref().unwrap().1[0];
+        a.input(Input::Click(b.x as i32 + 5, b.y as i32 + 5));
+        assert!(a.at.open && a.trim.is_some());
+        let card = trim::tests::card(&mut |name, p| a.at.r.add_picture(name, &p.px, p.size));
+        a.trim = Some(card);
+        settle(&mut a);
+        assert_eq!((a.at.w.x, a.at.h.x), (380., trim::TALL));
+        save(&a, "trim");
+        // Pulls the left end to the middle.
+        a.input(Input::Click(24, 240));
+        a.input(Input::Move(60, 240));
+        a.input(Input::Move(183, 240));
+        settle(&mut a);
+        save(&a, "trim-pull");
+        assert!(a.trim.as_ref().unwrap().grab == Some(trim::Part::From) && a.trim.as_ref().unwrap().ready().is_none());
+        a.input(Input::Release);
+        assert!(a.trim.as_ref().unwrap().grab.is_none() && a.at.open);
+        a.at.hover = None;
+        a.input(Input::Click(250, 312));
+        save(&a, "trim-fit");
+        // What it says about an older card goes nowhere.
+        a.event(Event::Trim(0, trim::Told::Failed(None)));
+        a.input(Input::Key(Key::Escape));
+        settle(&mut a);
+        assert!(!a.at.open && a.trim.is_none() && a.at.f_trim < 0.01);
+        // During a game it waits, and only the last of several is offered.
+        (a.alert, a.at.game, a.hides) = (None, true, true);
+        a.messages.clear();
+        a.event(Event::Clip(Some(clip("3.mp4"))));
+        a.event(Event::Clip(Some(clip("4.mp4"))));
+        settle(&mut a);
+        assert!(!a.tells_message() && a.messages.len() == 1 && a.messages[0].count == 2);
+        a.at.game = false;
+        settle(&mut a);
+        assert!(a.tells_message());
+    }
+
+    #[test]
+    fn does_what_the_search_says() {
+        use orders::Order::*;
+        let (mut a, _told) = test_app();
+        a.panel = Panel::new(std::env::temp_dir().join("notch-test-orders").join("widgets.json"), None);
+        a.obey(Timer(600));
+        assert!(a.panel.store.timer.is_some_and(|t| t.length == 600) && a.queue.back().is_some_and(|q| q.0.ends_with("10:00")));
+        a.obey(StopTimer);
+        a.obey(Focus);
+        assert!(a.panel.store.timer.is_none() && a.panel.store.focus.timer.is_some());
+        (0..6).for_each(|i| a.obey(Todo(format!("thing {i}"))));
+        assert!(a.panel.store.todos.len() == 5 && a.queue.back().is_some_and(|q| q.1 == Kind::Warning));
+        a.obey(Note("one".into()));
+        a.obey(Note("two".into()));
+        assert_eq!(a.panel.store.notes, "one\ntwo");
+        a.obey(Note("x".repeat(2000)));
+        assert_eq!(a.panel.store.notes, "one\ntwo");
+        std::fs::remove_dir_all(std::env::temp_dir().join("notch-test-orders")).unwrap();
     }
 
     #[test]

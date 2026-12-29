@@ -27,12 +27,15 @@ A Mac-style notch for Windows, with a glass bar to match. The notch sits at the 
 - **On the screen you want:** the main one, another one, or all of them.
 - **Clock and date.**
 - **One-minute clips:** saves the last minute of your main screen, even if you weren't "recording".
+- **Cut and share:** a new clip shows up in the notch. Pull the two ends to the good part, then copy it or drag it straight into a chat. **Fit Discord** makes it small enough for a free account. The original stays as it is.
+- **Microphone and camera light:** a small dot when an app uses your microphone (orange) or camera (green), and which one. `Ctrl+Alt+M` mutes every microphone at once.
 - **Widgets:** timers, to-dos, calendar, app search, AI limits, GitHub and more, in small tabs.
 - **A new bottom bar, if you want it:** floating glass pills in place of the Windows taskbar, with its own Start menu.
 - **New messages** slide into the notch with the sender and the text. Click one to open its app. During fullscreen games they wait until you're done.
 - **Answer right there.** When Claude Code asks something, or Claude Code or Codex wants to run a command, it appears in the notch with its buttons. Buttons in other apps' notifications can show up too, where the app allows it.
 - **Alt+Tab with live pictures** of your windows, if you want it.
-- **Search from anywhere:** `Alt+Space` finds your apps, files and folders, does sums and units, and searches the web.
+- **Search from anywhere:** `Alt+Space` finds your apps, files and folders, does sums and units, and searches the web. It also knows your browser's bookmarks and your clipboard list.
+- **Commands in the search:** type `timer 10`, `todo buy milk`, `note`, `focus`, `mute discord`, `mute mic`, `clip it`, `colour` or `lock`. A `?` lists them all.
 - **Clipboard list:** what you copied lately, one click away. It's off until you turn it on.
 - **Sound mixer:** a volume slider and mute button for each app, so you can turn the game down and keep your friends loud.
 - **Out of the way in games:** the notch hides in fullscreen games, and clips keep working. You can also keep it on top.
@@ -55,6 +58,7 @@ To remove it, first turn off **Answer Claude Code here** and **Answer Codex here
 |---|---|
 | Click the notch, or `Ctrl+Alt+N` | open or close it |
 | `Ctrl+Alt+C` | save the last minute as a clip |
+| `Ctrl+Alt+M` | mute or unmute every microphone |
 | `Ctrl+Alt+X` | open the clipboard list, once it is turned on |
 | `Alt+Space` | search your PC. Type, pick with the arrows, and press `Enter` to open or `Ctrl+Enter` to see where a file is. If another app already has these keys, it is `Ctrl+Alt+Space`; the right-click menu shows which |
 | Say **"notch clip it"** | save a clip, hands-free (at most once a minute). Say it on its own, not in the middle of a sentence |
@@ -123,6 +127,9 @@ Open the notch and pick a tab. Right-click it and open **Widgets** to hide the o
 - **The shelf** remembers where your files are, not the files themselves. Links and text on it are saved on your PC until you take them off.
 - **Desktop icons:** with the new bar on, Notch remembers where your icons are, on this PC only, because Windows moves them when its own taskbar goes and comes back.
 - **Search** looks at the names of your files, never at what's in them. It makes its list when you open it, keeps it in memory only, and sends nothing anywhere, unless you pick **Search the web**. Turn it off under **Notch and bar > Search from anywhere**.
+- **Cut clips are copies.** They wait in your temporary files until you paste or drop them, and are removed after two days. **Save** puts one next to your other clips.
+- **The microphone and camera light only reads Windows' own list** of which app uses them. It never listens or looks. Notch's own voice trigger isn't shown there, as it has its own switch.
+- **Bookmarks are only read when you open the search,** from Chrome, Edge, Brave, Vivaldi, Opera and Chromium, and stay on this PC.
 - **The clipboard list lives in memory** and is gone when Notch closes, except for text you choose to keep. It skips what password managers mark as private.
 - **Widgets keep their data on your PC**, in `%APPDATA%\Notch`. Screen time is off until you turn it on, and stores app names and times only, for a week.
 - A small log (`%TEMP%\notch.log`) holds errors, the name of the microphone in use, matches or near misses for the voice phrase, and how loud each clip's sound was. Never other speech.
@@ -184,10 +191,13 @@ Run the tests with `cargo test`. The voice test only checks real recordings if `
 | `src/online.rs`, `src/ics.rs` | connected services, AI limits, calendars |
 | `src/tools.rs` | search, units, currency, wallpaper and other tools |
 | `src/media.rs` | what's playing, and controlling it |
+| `src/orders.rs` | commands typed into the search, and bookmarks |
+| `src/inuse.rs` | who uses the microphone or camera, and muting |
 | `src/copies.rs` | the clipboard list |
 | `src/battery.rs` | battery levels |
 | `src/detect.rs` | finding the mouse and headset |
 | `src/record.rs` | screen and Discord sound, saving clips |
+| `src/cut.rs`, `src/trim.rs` | cutting and shrinking clips, and the card for it |
 | `src/cursor.rs` | the mouse pointer in clips |
 | `src/voice.rs` | the voice trigger |
 | `src/setup.rs` | the first-start window |
@@ -208,6 +218,8 @@ Releases aren't signed yet. The plan is free code signing provided by [SignPath.
 - The bottom bar shows on your main screen, also when the notch is on others.
 - Memory use is about 120 MB with the bottom bar on and clips off. Clips need more, mostly for the recorded minute.
 - Search leaves out hidden files, the folders of Windows and of programs, and network and USB drives.
+- Muting every microphone also keeps "notch clip it" from being heard. `Ctrl+Alt+C` still works.
+- Bookmarks from Firefox aren't found yet.
 - While search is on, `Alt+Space` no longer opens a window's own small menu.
 - The voice trigger is strict, so that talk and laughter don't save clips. It can miss you, especially with an accent, with noise, or in the middle of a sentence. If it keeps missing you, right-click the notch and pick **Voice trigger > Relaxed**, which clips by mistake more often.
 - Gmail, YouTube, calendar, DeepSeek, Plausible, DataFast and Dub are new, so expect a few rough edges.

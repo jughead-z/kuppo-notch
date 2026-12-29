@@ -74,6 +74,9 @@ pub enum Press {
     Tell(GUID, String, String),
     /// Installs the new version of Notch.
     Update,
+    /// Cuts this clip, or copies the file.
+    Cut(std::path::PathBuf),
+    CopyFile(std::path::PathBuf),
     Nothing,
 }
 pub fn press(m: &Message, b: &Button) {
@@ -84,7 +87,7 @@ pub fn press(m: &Message, b: &Button) {
         match press {
             Press::Answer(id, i) => return ask::answer(id, i),
             // The window sees to this one itself.
-            Press::Update | Press::Nothing => return,
+            Press::Update | Press::Cut(_) | Press::CopyFile(_) | Press::Nothing => return,
             Press::Link(l) => {
                 system::open(&l);
                 if asked != 0 {

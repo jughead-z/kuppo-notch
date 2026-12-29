@@ -203,9 +203,16 @@ impl Renderer {
 
     /// Keeps a square picture, `side` pixels wide, to draw by name.
     pub fn add_image(&mut self, name: &str, pixels: &[u8], side: u32) {
+        self.add_picture(name, pixels, (side, side));
+    }
+    /// The same for one that isn't square.
+    pub fn add_picture(&mut self, name: &str, pixels: &[u8], (wide, high): (u32, u32)) {
+        if pixels.len() < (wide * high * 4) as usize {
+            return;
+        }
         let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: PIXEL, dpiX: 96., dpiY: 96., ..Default::default() };
-        let size = D2D_SIZE_U { width: side, height: side };
-        if let Ok(b) = unsafe { self.dc.CreateBitmap(size, Some(pixels.as_ptr().cast()), side * 4, &props) } {
+        let size = D2D_SIZE_U { width: wide, height: high };
+        if let Ok(b) = unsafe { self.dc.CreateBitmap(size, Some(pixels.as_ptr().cast()), wide * 4, &props) } {
             self.images.insert(name.into(), b);
         }
     }
@@ -220,6 +227,21 @@ impl Renderer {
         let mode = D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
         unsafe { self.dc.DrawBitmap(b, Some(&r.d2d()), a.clamp(0., 1.), mode, None, None) }
         true
+    }
+
+    /// Fills a box with round corners with a picture of the same shape.
+    pub fn picture(&self, name: &str, r: Rect, radius: f32, a: f32) {
+        let Some(b) = self.images.get(name) else { return };
+        let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR };
+        let shape = D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: radius, radiusY: radius };
+        unsafe {
+            let size = b.GetSize();
+            if let Ok(brush) = self.dc.CreateBitmapBrush(b, Some(&props), None) {
+                brush.SetTransform(&Matrix3x2 { m11: r.w / size.width, m12: 0., m21: 0., m22: r.h / size.height, m31: r.x, m32: r.y });
+                brush.SetOpacity(a.clamp(0., 1.));
+                self.dc.FillRoundedRectangle(&shape, &brush);
+            }
+        }
     }
 
     /// Soft shadows of rounded boxes, slightly below them.

@@ -119,6 +119,19 @@ pub fn set(key: &str, volume: f32, mute: bool) {
     }
 }
 
+/// Mutes an app and leaves its volume as it is.
+pub fn mute(key: &str, on: bool) {
+    for s in sessions().unwrap_or_default() {
+        if key_of(&s).is_some_and(|k| k.0 == key)
+            && let Ok(v) = s.control.cast::<ISimpleAudioVolume>()
+        {
+            unsafe {
+                let _ = v.SetMute(on, std::ptr::null());
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

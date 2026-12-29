@@ -223,6 +223,8 @@ pub enum Act {
     Go(Page),
     Type(Field),
     TimerStart(i64),
+    /// Opens the card that cuts this clip.
+    Cut(usize),
     TimerToggle,
     TimerStop,
     Rhythm(usize),
@@ -347,6 +349,8 @@ pub struct Panel {
     problem: &'static str,
     /// The newest clips and when they were saved.
     clips: Vec<(PathBuf, String)>,
+    /// The clip that was chosen to be cut.
+    pub cut: Option<PathBuf>,
     list: usize,
     next_break: i64,
 
@@ -618,6 +622,7 @@ impl Panel {
             input: Input::default(),
             problem: "",
             clips: vec![],
+            cut: None,
             list: 0,
             next_break: 0,
             tx,
@@ -985,6 +990,10 @@ impl Panel {
                 self.list = i;
                 return;
             }
+            Act::Cut(i) => {
+                self.cut = self.clips.get(i).map(|c| c.0.clone());
+                return;
+            }
             Act::Clip(i) => {
                 if let Some((p, _)) = self.clips.get(i) {
                     system::open(&p.to_string_lossy());
@@ -1324,6 +1333,32 @@ impl Panel {
         true
     }
 
+    pub fn add_todo(&mut self, text: String) -> Result<(), &'static str> {
+        let all = &mut self.store.todos;
+        // Finished ones make room first.
+        if all.len() >= MOST_TODOS && let Some(i) = all.iter().position(|t| t.done) {
+            all.remove(i);
+        }
+        if all.len() >= MOST_TODOS {
+            return Err("Finish one first: the list holds 5");
+        }
+        all.push(store::Todo { text, done: false });
+        self.save();
+        Ok(())
+    }
+    /// A new line at the end of the notes.
+    pub fn add_note(&mut self, text: &str) -> Result<(), &'static str> {
+        // They may be open right now.
+        self.leave_field();
+        let old = self.store.notes.trim_end();
+        if old.chars().count() + text.chars().count() + 1 > 2000 {
+            return Err("Your notes are full");
+        }
+        self.store.notes = if old.is_empty() { text.into() } else { format!("{old}\n{text}") };
+        self.save();
+        Ok(())
+    }
+
     fn submit(&mut self, f: Field) {
         let text = self.input.string().trim().to_string();
         if text.is_empty() {
@@ -1333,15 +1368,10 @@ impl Panel {
         let s = &mut self.store;
         match f {
             Field::Todo => {
-                // Finished ones make room first.
-                if s.todos.len() >= MOST_TODOS && let Some(i) = s.todos.iter().position(|t| t.done) {
-                    s.todos.remove(i);
-                }
-                if s.todos.len() >= MOST_TODOS {
-                    self.problem = "Finish one first: the list holds 5";
+                if let Err(why) = self.add_todo(text) {
+                    self.problem = why;
                     return;
                 }
-                s.todos.push(store::Todo { text, done: false });
             }
             Field::Length => match parse_length(&text) {
                 Some(n) => {
@@ -2193,7 +2223,8 @@ impl Panel {
                     ui.r.round(pic, 8., WHITE, ui.a * 0.08);
                     ui.r.text("\u{E714}", Font::Icon, Center, pic, WHITE, ui.a * 0.85);
                     ui.text(if i == 0 { "Last clip" } else { "Clip" }, Font::Body, Rect::new(b.x + 42., b.y, 120., b.h));
-                    ui.r.text(when, Font::Small, Right, Rect::new(b.x + 180., b.y, 160., b.h), WHITE, ui.a * 0.6);
+                    ui.r.text(when, Font::Small, Right, Rect::new(b.x + 150., b.y, 156., b.h), WHITE, ui.a * 0.6);
+                    ui.icon("\u{E8C6}", Rect::new(b.x + 316., b.y + 3., 30., 29.), Act::Cut(i));
                 }
                 if self.clips.is_empty() {
                     ui.dim("No clips yet. Press Ctrl+Alt+C to save one.", at(12., 100., 330., 22.));
