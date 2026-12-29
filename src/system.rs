@@ -1,4 +1,5 @@
 //! Small Windows helpers: clock text, fullscreen detection, start with Windows.
+use std::path::{Path, PathBuf};
 use windows::{
     Win32::{
         Foundation::*,
@@ -139,8 +140,25 @@ pub fn use_com() {
 }
 
 /// Opens a file or web address with its usual app.
+/// Where a program like "explorer.exe" really is. Windows would look next to Notch first, which is often
+/// the downloads folder, and start whatever has that name there.
+pub fn program(name: &str) -> Option<PathBuf> {
+    let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()));
+    let own = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_path_buf()));
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    find_program(name, [windows.join("System32"), windows].into_iter().chain(std::env::split_paths(&path)), own.as_deref())
+}
+fn find_program(name: &str, folders: impl Iterator<Item = PathBuf>, own: Option<&Path>) -> Option<PathBuf> {
+    let same = |a: &Path, b: &Path| a.components().eq(b.components()) || a.to_string_lossy().trim_end_matches('\\').eq_ignore_ascii_case(b.to_string_lossy().trim_end_matches('\\'));
+    folders.filter(|d| d.is_absolute() && !own.is_some_and(|o| same(d, o))).map(|d| d.join(name)).find(|p| p.is_file())
+}
+/// The same for what a click opens; addresses, paths and unknown names stay as they are.
+pub fn exact(what: &str) -> HSTRING {
+    let bare = what.to_lowercase().ends_with(".exe") && !what.contains(['\\', '/', ':']);
+    bare.then(|| program(what)).flatten().map_or_else(|| what.into(), |p| p.as_os_str().into())
+}
 pub fn open(what: &str) {
-    let what = HSTRING::from(what);
+    let what = exact(what);
     unsafe {
         ShellExecuteW(None, w!("open"), &what, None, None, SW_SHOWNORMAL);
     }
@@ -347,5 +365,36 @@ pub fn set_autostart(on: bool) {
         let v = HSTRING::from(format!("\"{}\"", exe.display()));
         let bytes = (v.len() as u32 + 1) * 2;
         let _ = RegSetKeyValueW(HKEY_CURRENT_USER, RUN, NAME, REG_SZ.0, Some(v.as_ptr().cast()), bytes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_real_programs_start() {
+        let dir = std::env::temp_dir().join(format!("notch-Program-{}", std::process::id()));
+        let (own, tools) = (dir.join("Downloads"), dir.join("tools"));
+        for d in [&own, &tools] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("gh.exe"), "").unwrap();
+        }
+        std::fs::write(own.join("fake.exe"), "").unwrap();
+        let shouted = PathBuf::from(own.to_string_lossy().to_uppercase() + "\\");
+        let find = |name: &str| find_program(name, [own.clone(), shouted.clone(), PathBuf::from("."), tools.clone()].into_iter(), Some(&own));
+        // Never what lies next to Notch, however its folder is written.
+        assert_eq!((find("gh.exe"), find("fake.exe")), (Some(tools.join("gh.exe")), None));
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let at = |name: &str| program(name).unwrap().to_string_lossy().to_lowercase();
+        assert!(at("explorer.exe").ends_with("\\windows\\explorer.exe"));
+        for name in ["shutdown.exe", "rundll32.exe", "taskmgr.exe"] {
+            assert!(at(name).ends_with(&format!("\\windows\\system32\\{name}")));
+        }
+        assert_eq!(exact("Explorer.exe").to_string_lossy().to_lowercase(), at("explorer.exe"));
+        for same in ["ms-settings:sound", "https://example.com/a.exe", "C:\\Apps\\a.exe", "shell:Downloads", "no such thing.exe"] {
+            assert_eq!(exact(same).to_string_lossy(), same);
+        }
     }
 }

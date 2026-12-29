@@ -207,7 +207,7 @@ pub fn launch(open: &str, args: &str) {
     let dir = Path::new(open).parent().filter(|d| d.is_dir()).map(HSTRING::from).unwrap_or_default();
     let dir = if dir.is_empty() { PCWSTR::null() } else { PCWSTR(dir.as_ptr()) };
     unsafe {
-        ShellExecuteW(None, w!("open"), &HSTRING::from(open), &HSTRING::from(args), dir, SW_SHOWNORMAL);
+        ShellExecuteW(None, w!("open"), &system::exact(open), &HSTRING::from(args), dir, SW_SHOWNORMAL);
     }
 }
 

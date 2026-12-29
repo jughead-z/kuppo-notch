@@ -2585,9 +2585,10 @@ fn start_menu(picked: Option<usize>) -> Option<Vec<menu::Item>> {
 
 fn power(i: usize) {
     use std::os::windows::process::CommandExt;
-    let run = |arg: &str| _ = std::process::Command::new("shutdown.exe").args([arg, "/t", "0"]).creation_flags(0x0800_0000).spawn();
+    let start = |name: &str| system::program(name).map(std::process::Command::new);
+    let run = |arg: &str| _ = start("shutdown.exe").map(|mut c| c.args([arg, "/t", "0"]).creation_flags(0x0800_0000).spawn());
     match i {
-        0 => _ = std::process::Command::new("rundll32.exe").arg("user32.dll,LockWorkStation").spawn(),
+        0 => _ = start("rundll32.exe").map(|mut c| c.arg("user32.dll,LockWorkStation").spawn()),
         1 => _ = unsafe { windows::Win32::System::Power::SetSuspendState(0, 0, 0) },
         2 => run("/r"),
         _ => run("/s"),

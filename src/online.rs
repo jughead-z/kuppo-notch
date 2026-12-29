@@ -483,7 +483,7 @@ fn count_tokens(p: &Path, at: &mut u64, day: &str, seen: &mut HashMap<String, (u
 fn gh_token() -> Res<String> {
     use std::os::windows::process::CommandExt;
     let none = "Sign in with GitHub CLI, or paste a token";
-    let out = std::process::Command::new("gh").args(["auth", "token"]).creation_flags(0x0800_0000).output().map_err(|_| none)?;
+    let out = std::process::Command::new(crate::system::program("gh.exe").ok_or(none)?).args(["auth", "token"]).creation_flags(0x0800_0000).output().map_err(|_| none)?;
     let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if t.is_empty() { Err(none.into()) } else { Ok(t) }
 }

@@ -369,7 +369,9 @@ impl Spot {
         self.close(copies);
         match r {
             Hit::File(f) if reveal => {
-                let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", f.path)).spawn();
+                if let Some(e) = system::program("explorer.exe") {
+                    let _ = std::process::Command::new(e).raw_arg(format!("/select,\"{}\"", f.path)).spawn();
+                }
             }
             Hit::File(f) => taskbar::launch(&f.path, ""),
             Hit::Plain(Row::App(f)) => taskbar::launch(&f.target, ""),

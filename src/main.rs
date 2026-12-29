@@ -1309,7 +1309,9 @@ impl App {
             11 => {
                 let dir = record::folder();
                 let _ = std::fs::create_dir_all(&dir);
-                let _ = std::process::Command::new("explorer").arg(dir).spawn();
+                if let Some(e) = system::program("explorer.exe") {
+                    let _ = std::process::Command::new(e).arg(dir).spawn();
+                }
                 return false;
             }
             12 => {
