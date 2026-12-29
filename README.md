@@ -58,7 +58,7 @@ To remove it, first turn off **Answer Claude Code here** and **Answer Codex here
 |---|---|
 | Click the notch, or `Ctrl+Alt+N` | open or close it |
 | `Ctrl+Alt+C` | save the last minute as a clip |
-| `Ctrl+Alt+M` | mute or unmute every microphone |
+| `Ctrl+Alt+M` | mute or unmute every microphone (`Ctrl+Alt+Shift+M` if another program already uses it) |
 | `Ctrl+Alt+X` | open the clipboard list, once it is turned on |
 | `Alt+Space` | search your PC. Type, pick with the arrows, and press `Enter` to open or `Ctrl+Enter` to see where a file is. If another app already has these keys, it is `Ctrl+Alt+Space`; the right-click menu shows which |
 | Say **"notch clip it"** | save a clip, hands-free (at most once a minute). Say it on its own, not in the middle of a sentence |

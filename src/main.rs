@@ -443,7 +443,8 @@ struct App {
     /// Follows the clipboard, while the user wants its list. With it goes its shortcut.
     watch: Option<copies::Watch>,
     copies_shortcut: bool,
-    mic_shortcut: bool,
+    /// The keys that mute the microphones; empty when other programs have them all.
+    mic_shortcut: &'static str,
     /// Who uses the microphone or the camera, whether that shows, and whether nothing hears the user.
     users: Vec<inuse::Use>,
     light: bool,
@@ -1445,7 +1446,7 @@ impl App {
         ];
         let (mic, out) = (voice::chosen(), sound::chosen_output());
         let mut hear = vec![
-            item(32, "\u{EC54}", "Mute the microphone everywhere").hint(if self.mic_shortcut { "Ctrl+Alt+M" } else { "" }).switch(self.mic_muted),
+            item(32, "\u{EC54}", "Mute the microphone everywhere").hint(self.mic_shortcut).switch(self.mic_muted),
             item(33, "\u{E7B3}", "Show who uses the mic or camera").switch(self.light),
             note("From Windows' own list. Nothing is listened to"),
             line(),
@@ -2496,6 +2497,13 @@ extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i
     push(Input::Foreground);
 }
 
+/// What mutes the microphones, on top of Ctrl+Alt+M. NVIDIA's overlay, among others, takes the first.
+const MIC_KEYS: [(HOT_KEY_MODIFIERS, &str); 2] = [(HOT_KEY_MODIFIERS(0), "Ctrl+Alt+M"), (MOD_SHIFT, "Ctrl+Alt+Shift+M")];
+/// The first of them that nobody else has.
+fn first_free(mut take: impl FnMut(HOT_KEY_MODIFIERS) -> bool) -> &'static str {
+    MIC_KEYS.iter().find(|k| take(k.0)).map_or("", |k| k.1)
+}
+
 fn new_app(windows: (HWND, HWND), tx: Tx, commands: mpsc::Sender<Command>, listen: Arc<AtomicBool>, (shortcut, clip_shortcut): (bool, bool), clips: bool) -> Result<App> {
     Ok(App {
         at: Place::new(windows, chosen_screens(&screen_choice(), &system::screens())[0])?,
@@ -2513,7 +2521,7 @@ fn new_app(windows: (HWND, HWND), tx: Tx, commands: mpsc::Sender<Command>, liste
         voice: listen,
         watch: None,
         copies_shortcut: false,
-        mic_shortcut: false,
+        mic_shortcut: "",
         users: vec![],
         light: inuse::wanted(),
         mic_muted: false,
@@ -2604,7 +2612,15 @@ fn main() -> Result<()> {
 
         let (commands, command_rx) = mpsc::channel();
         let mut app = new_app((view, hit), Tx(tx.clone()), commands, listen, (shortcut, clip_shortcut), system::setting("Clips") && !trial)?;
-        app.mic_shortcut = RegisterHotKey(Some(view), 4, keys, VK_M.0 as u32).is_ok();
+        app.mic_shortcut = first_free(|more| RegisterHotKey(Some(view), 4, keys | more, VK_M.0 as u32).is_ok());
+        if app.mic_shortcut != MIC_KEYS[0].1 {
+            record::log(&format!("Ctrl+Alt+M belongs to another program, muting with: {}", app.mic_shortcut));
+            // Otherwise the keys would seem to do nothing. Once is enough.
+            if !trial && !app.mic_shortcut.is_empty() && system::setting("MicKeyNews") {
+                system::set_setting("MicKeyNews", false);
+                app.queue.push_back((format!("Mute the microphone with {}", app.mic_shortcut), Kind::Good));
+            }
+        }
         media::spawn(Tx(tx.clone()), command_rx);
         inuse::spawn(Tx(tx.clone()));
         std::thread::spawn(cut::tidy);
@@ -2802,6 +2818,12 @@ mod tests {
         }
     }
 
+    #[test]
+    fn mutes_with_keys_that_are_free() {
+        assert_eq!(first_free(|_| true), "Ctrl+Alt+M");
+        assert_eq!(first_free(|more| more == MOD_SHIFT), "Ctrl+Alt+Shift+M");
+        assert_eq!(first_free(|_| false), "");
+    }
     #[test]
     fn shows_who_listens() {
         let (mut a, _told) = test_app();
