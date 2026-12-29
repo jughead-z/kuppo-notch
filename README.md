@@ -223,4 +223,4 @@ The battery protocols were documented by the HyperHeadset and Attack-Shark-Batte
 
 ## License
 
-Copyright © 2026 [jughead-z](https://github.com/jughead-z) and Kuppo Notch contributors. Kuppo Notch is licensed under the [GNU General Public License, version 3 only](LICENSE) (GPL-3.0-only): you can use, change and share it. If you share your own version, share its code under the same license.
+Copyright © 2026 [Criss](https://github.com/jughead-z) and Kuppo Notch contributors. Kuppo Notch is licensed under the [GNU General Public License, version 3 only](LICENSE) (GPL-3.0-only): you can use, change and share it. If you share your own version, share its code under the same license.
