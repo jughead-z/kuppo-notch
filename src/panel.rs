@@ -339,6 +339,8 @@ impl Input {
 
 pub struct Panel {
     pub store: Store,
+    /// The keys that save a clip; empty when other programs have them.
+    pub clip_keys: &'static str,
     path: PathBuf,
     tab: usize,
     pub page: Page,
@@ -612,6 +614,7 @@ impl Panel {
     pub fn new(path: PathBuf, tx: Option<Tx>) -> Self {
         let store = Store::load(&path);
         Self {
+            clip_keys: "",
             copies: copies::List::with(&store.kept),
             store,
             path,
@@ -2227,7 +2230,8 @@ impl Panel {
                     ui.icon("\u{E8C6}", Rect::new(b.x + 316., b.y + 3., 30., 29.), Act::Cut(i));
                 }
                 if self.clips.is_empty() {
-                    ui.dim("No clips yet. Press Ctrl+Alt+C to save one.", at(12., 100., 330., 22.));
+                    let how = if self.clip_keys.is_empty() { "No clips yet. Right-click the notch to save one.".into() } else { format!("No clips yet. Press {} to save one.", self.clip_keys) };
+                    ui.dim(&how, at(12., 100., 330., 22.));
                 }
             }
         }

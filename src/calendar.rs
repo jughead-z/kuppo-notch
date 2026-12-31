@@ -117,7 +117,7 @@ static FILE: Mutex<Option<(Instant, String)>> = Mutex::new(None);
 pub fn forget_link() {
     *FILE.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
-fn link() -> Option<online::Res<String>> {
+pub fn link() -> Option<online::Res<String>> {
     let mut file = FILE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((t, text)) = &*file
         && t.elapsed() < Duration::from_secs(300)

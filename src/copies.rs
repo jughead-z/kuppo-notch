@@ -430,6 +430,16 @@ fn put(format: u32, data: &[u8]) -> bool {
 fn wide(s: &str) -> Vec<u8> {
     HSTRING::from(s).iter().chain(&[0]).flat_map(|u| u.to_ne_bytes()).collect()
 }
+/// Puts a code on the clipboard, and asks every clipboard list, Windows' own included, to leave it out.
+pub fn give_secret(text: &str) -> bool {
+    let named = |n: PCWSTR| unsafe { RegisterClipboardFormatW(n) };
+    put_all(&[
+        (TEXT, wide(text)),
+        (named(w!("ExcludeClipboardContentFromMonitorProcessing")), vec![0; 4]),
+        (named(w!("CanIncludeInClipboardHistory")), vec![0; 4]),
+        (named(w!("CanUploadToCloudClipboard")), vec![0; 4]),
+    ])
+}
 /// Puts it on the clipboard again. False when another program won't let go of that.
 pub fn give(what: &What) -> bool {
     let all: Vec<(u32, Vec<u8>)> = match what {
@@ -446,6 +456,9 @@ pub fn give(what: &What) -> bool {
             unpack(png).map(|d| (DIB, d)).into_iter().chain([(format, png.clone())]).collect()
         }
     };
+    put_all(&all)
+}
+fn put_all(all: &[(u32, Vec<u8>)]) -> bool {
     opened(None, || {
         let _ = unsafe { EmptyClipboard() };
         // Every kind has to be tried, so no short cut here.

@@ -56,14 +56,18 @@ To remove it, first turn off **Answer Claude Code here** and **Answer Codex here
 
 | Do this | To |
 |---|---|
-| Click the notch, or `Ctrl+Alt+N` | open or close it |
+| Click the notch, or `Ctrl+Alt+N` | open or close it. With **Notch and bar > Open when I point at it**, resting the pointer on it is enough |
 | `Ctrl+Alt+C` | save the last minute as a clip |
-| `Ctrl+Alt+M` | mute or unmute every microphone (`Ctrl+Alt+Shift+M` if another program already uses it) |
+| `Ctrl+Alt+M` | mute or unmute every microphone |
 | `Ctrl+Alt+X` | open the clipboard list, once it is turned on |
+| The same keys with `Shift` | do the same, when another program already uses the ones above. The right-click menu shows which keys work |
 | `Alt+Space` | search your PC. Type, pick with the arrows, and press `Enter` to open or `Ctrl+Enter` to see where a file is. If another app already has these keys, it is `Ctrl+Alt+Space`; the right-click menu shows which |
 | Say **"notch clip it"** | save a clip, hands-free (at most once a minute). Say it on its own, not in the middle of a sentence |
 | Point at a message | keep it on screen; click the **X** to put it away |
 | Click a button in a message | answer it. If you do nothing, you can still answer in the app itself |
+| Click **Copy 482913** in a message | copy the code to sign in with. It stays out of clipboard lists, Windows' own included |
+| Click **Join** in a message or reminder | open the video meeting (Google Meet, Zoom, Teams, Webex, Whereby or Jitsi) |
+| Look at the notch during a download | see how much has arrived. When it's done, open the file or see where it is |
 | `Alt+Tab` | switch windows, once **Notch and bar > New Alt+Tab** is on (it comes with the new bar). Use the arrows or the mouse to pick, `Esc` to leave |
 | Drag something onto the notch | give it to Kuppo |
 | Open the notch and drag from **Day > Shelf** | take it out again; a click opens it |
@@ -119,8 +123,10 @@ Open the notch and pick a tab. Right-click it and open **Widgets** to hide the o
 - **You choose the sound in clips.** *Discord only* records the people you're with, evened out so quiet friends can be heard, and leaves out games, music and other apps. It works with the Discord desktop app. *Everything I hear* records all apps. Switch any time by right-clicking the notch.
 - **Your microphone is never recorded.** If the voice trigger is on, the microphone is open so Windows' built-in offline speech engine can listen for the phrase. The sound is not stored or sent anywhere.
 - **The last minute lives in memory** and reaches your disk only when you save a clip.
-- **Offline until you connect something**, apart from looking for new versions. Widgets that use the internet (currency, calendar, GitHub, Gmail, YouTube, DeepSeek, Plausible, DataFast, Dub) are off at first. Each one contacts only its own service, and only while the notch is open on a page that shows it, or when you open the calendar on the bottom bar. Events you add are saved on this PC only. Your keys are kept in Windows Credential Manager.
+- **Offline until you connect something**, apart from looking for new versions. Widgets that use the internet (currency, calendar, GitHub, Gmail, YouTube, DeepSeek, Plausible, DataFast, Dub) are off at first. Each one contacts only its own service, and only while the notch is open on a page that shows it, or when you open the calendar on the bottom bar. The one exception is the meeting check below, if you turn it on. Events you add are saved on this PC only. Your keys are kept in Windows Credential Manager.
 - **Updates:** every half hour, Notch asks GitHub whether there is a new version. Kuppo tells you once, and reminds you once a day while it waits. Nothing about you goes along, and nothing is installed without your click. Turn it off under **Notch and bar > Tell me about new versions**.
+- **Downloads:** Notch looks at the names and sizes of new files in your Downloads folder, never at what's in them. Programs and other files that could run something only get a **Show in folder** button. Turn it off under **Messages > Show downloads**.
+- **Meetings:** links in messages and in events on this PC are found on your PC. If you use a private calendar link, **Messages > Offer to join meetings from my private calendar** looks at that calendar every 15 minutes, also while the notch is closed. It's off until you turn it on.
 - **Lyrics** come from [lrclib.net](https://lrclib.net). While they are on, each song's title, artist and length are sent there, and nothing else.
 - **AI agents:** Notch reads the chat files these apps keep on your PC to see how each chat stands. Nothing is copied or sent.
 - **Typing:** Kuppo only notices that something was pressed, never which keys. That is also why scrolling can set him off. Turn it off under **Notch and bar**.

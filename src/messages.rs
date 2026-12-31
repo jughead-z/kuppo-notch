@@ -1,6 +1,6 @@
 //! New messages and other notifications, as Windows itself gets them. They are shown and forgotten:
 //! nothing is saved or sent anywhere.
-use crate::{Event, Tx, ask, buttons, quiet, sound, store::Store, system, taskbar};
+use crate::{Event, Tx, ask, buttons, offers, quiet, sound, store::Store, system, taskbar};
 use std::{
     cell::Cell,
     collections::{BTreeSet, HashSet},
@@ -77,6 +77,11 @@ pub enum Press {
     /// Cuts this clip, or copies the file.
     Cut(std::path::PathBuf),
     CopyFile(std::path::PathBuf),
+    /// Copies a code to sign in with.
+    CopyCode(String),
+    /// Opens a downloaded file, or shows where it is.
+    Open(std::path::PathBuf),
+    Show(std::path::PathBuf),
     Nothing,
 }
 pub fn press(m: &Message, b: &Button) {
@@ -87,7 +92,9 @@ pub fn press(m: &Message, b: &Button) {
         match press {
             Press::Answer(id, i) => return ask::answer(id, i),
             // The window sees to this one itself.
-            Press::Update | Press::Cut(_) | Press::CopyFile(_) | Press::Nothing => return,
+            Press::Update | Press::Cut(_) | Press::CopyFile(_) | Press::CopyCode(_) | Press::Nothing => return,
+            Press::Open(p) => return system::open(&p.to_string_lossy()),
+            Press::Show(p) => return system::reveal(&p.to_string_lossy()),
             Press::Link(l) => {
                 system::open(&l);
                 if asked != 0 {
@@ -101,8 +108,10 @@ pub fn press(m: &Message, b: &Button) {
                 }
             }
         }
-        // As Windows does with one that was answered.
-        remove(&[id]);
+        // As Windows does with one that was answered. The notch's own aren't in its list.
+        if id != 0 {
+            remove(&[id]);
+        }
     });
 }
 
@@ -195,8 +204,21 @@ fn tidy(s: &str) -> String {
 
 fn read(n: &UserNotification) -> Option<Message> {
     let m = words(n)?;
-    let more = if with_buttons() { buttons::of(m.id, &m.open) } else { vec![] };
+    let mut more = offered(&m.title, &m.text);
+    if with_buttons() {
+        more.extend(buttons::of(m.id, &m.open));
+        more.truncate(5);
+    }
     Some(Message { icon: taskbar::icon(&m.open), buttons: more, ..m })
+}
+/// What the notch itself can do about it.
+fn offered(title: &str, text: &str) -> Vec<Button> {
+    let all = format!("{title}\n{text}");
+    let code = offers::code(&all).map(|c| Button { label: format!("Copy {c}"), press: Press::CopyCode(c) });
+    code.into_iter().chain(offers::meeting(&all).map(join)).collect()
+}
+pub fn join(link: String) -> Button {
+    Button { label: "Join".into(), press: Press::Link(link) }
 }
 fn words(n: &UserNotification) -> Option<Message> {
     let mut lines = vec![];
@@ -434,6 +456,13 @@ mod tests {
         assert_eq!((unread(chat.0, chat.1, chat.2), unread(mail.0, mail.1, mail.2), unread("", "", "Other")), (2, 1, 0));
         all_read(chat.0, chat.1, chat.2);
         assert_eq!((unread(chat.0, chat.1, chat.2), unread(mail.0, mail.1, mail.2)), (0, 1));
+    }
+
+    #[test]
+    fn offers_what_it_finds() {
+        assert_eq!(offered("Bank", "Your code is 482913"), [Button { label: "Copy 482913".into(), press: Press::CopyCode("482913".into()) }]);
+        assert_eq!(offered("Standup", "https://meet.google.com/abc-defg-hij"), [join("https://meet.google.com/abc-defg-hij".into())]);
+        assert!(offered("Sam", "See you at 1830, https://example.com/abc").is_empty());
     }
 
     #[test]

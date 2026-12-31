@@ -1,7 +1,7 @@
 //! The events the user writes, kept on this PC, together with those behind a private link.
 //! Reminders come from here too.
 use crate::{
-    ics,
+    calendar, ics, offers,
     online::{self, Card, Res},
     store::{self, Store, day_number},
     system,
@@ -45,6 +45,9 @@ pub struct Event {
     pub all_day: bool,
     /// Minutes before the start; negative is after midnight, for whole days.
     pub remind: Option<i64>,
+    /// Where to join it, when it is a video meeting. Found anew each time.
+    #[serde(skip)]
+    pub join: Option<String>,
 }
 impl Event {
     pub fn starts(&self) -> i64 {
@@ -200,13 +203,44 @@ pub fn card(now: i64) -> Res<Card> {
 // ---- Reminders ----
 
 static SOON: Mutex<Vec<Event>> = Mutex::new(vec![]);
+/// Whether the calendar behind the private link is asked for meetings now and then. Only once the user
+/// says so: otherwise nobody is asked unless a calendar is on screen.
+pub fn meets() -> bool {
+    !system::setting("NoMeetings")
+}
+/// A minute before a meeting is when its button is of use.
+const JOIN: i64 = 1;
+fn with_join(mut e: Event) -> Event {
+    e.join = offers::meeting(&e.title);
+    if e.join.is_some() {
+        e.title = offers::without_links(&e.title);
+        e.remind = e.remind.or(Some(JOIN));
+    }
+    e
+}
 /// Keeps the next two days at hand: again every five minutes, and at once after a change.
 pub fn watch() {
     std::thread::spawn(|| {
+        let (mut linked, mut asked) = (vec![], None::<Instant>);
         loop {
             let (seen, now) = (changes(), store::now());
             ANY.store(!pc().is_empty(), Ordering::Relaxed);
-            *lock(&SOON) = between(now - 86400, now + 2 * 86400).into_iter().filter(|e| e.remind.is_some()).collect();
+            if !meets() || !shown(Source::Link) || Store::trial().is_some() {
+                (linked, asked) = (vec![], None);
+            } else if asked.is_none_or(|t| t.elapsed() >= Duration::from_secs(900)) {
+                asked = Some(Instant::now());
+                match calendar::link() {
+                    Some(Ok(text)) => {
+                        let one = |(start, title, link): (i64, String, String)| Event { id: format!("link {title}"), title, start, end: start, remind: Some(JOIN), join: Some(link), ..Default::default() };
+                        linked = ics::meetings(&text, now).into_iter().map(one).collect();
+                    }
+                    // Without the internet, what was there last is the best there is.
+                    Some(Err(_)) => {}
+                    None => linked.clear(),
+                }
+            }
+            let ours = between(now - 86400, now + 2 * 86400).into_iter().map(with_join).filter(|e| e.remind.is_some());
+            *lock(&SOON) = ours.chain(linked.iter().cloned()).collect();
             let since = Instant::now();
             while changes() == seen && since.elapsed() < Duration::from_secs(300) {
                 std::thread::sleep(Duration::from_millis(500));
@@ -218,12 +252,20 @@ pub fn watch() {
 pub fn soon(all: Vec<Event>) {
     *lock(&SOON) = all;
 }
-/// What is due now: the title, how long it still is, and the time. Each is told once.
-pub fn due(now: i64) -> Vec<(String, String, String)> {
+/// Something that is about to begin: how long it still is, and the time.
+#[derive(Debug, PartialEq)]
+pub struct Due {
+    pub title: String,
+    pub left: String,
+    pub at: String,
+    pub join: Option<String>,
+}
+/// What is due now. Each is told once.
+pub fn due(now: i64) -> Vec<Due> {
     static TOLD: Mutex<Option<HashSet<(String, i64)>>> = Mutex::new(None);
     due_of(&lock(&SOON), lock(&TOLD).get_or_insert_default(), now)
 }
-fn due_of(soon: &[Event], told: &mut HashSet<(String, i64)>, now: i64) -> Vec<(String, String, String)> {
+fn due_of(soon: &[Event], told: &mut HashSet<(String, i64)>, now: i64) -> Vec<Due> {
     let mut out = vec![];
     for e in soon {
         let (Some(before), start) = (e.remind, e.starts()) else { continue };
@@ -232,13 +274,13 @@ fn due_of(soon: &[Event], told: &mut HashSet<(String, i64)>, now: i64) -> Vec<(S
         if now < at || now >= at.max(start) + 300 || !told.insert((e.id.clone(), at)) {
             continue;
         }
-        let title = if e.title.is_empty() { "No title".into() } else { e.title.clone() };
+        let title = if e.title.is_empty() { if e.join.is_some() { "Meeting" } else { "No title" }.into() } else { e.title.clone() };
         let (left, at) = match e.all_day {
             true if start <= now => ("Today".into(), "All day".into()),
             true => ("Tomorrow".into(), "All day".into()),
             false => (wait(start - now), clock(here(start).1)),
         };
-        out.push((title, left, at));
+        out.push(Due { title, left, at, join: e.join.clone() });
     }
     out
 }
@@ -289,16 +331,27 @@ mod tests {
         let soon = [e("a", Some(10)), e("b", None), e("c", Some(0))];
         assert!(due_of(&soon, &mut told, start - 601).is_empty());
         let got = due_of(&soon, &mut told, start - 600);
-        assert!(got.len() == 1 && got[0].0 == "Dinner" && got[0].1 == "In 10 min");
+        assert!(got.len() == 1 && got[0].title == "Dinner" && got[0].left == "In 10 min");
         assert!(due_of(&soon, &mut told, start - 599).is_empty());
-        assert!(due_of(&soon, &mut told, start)[0].1 == "Now");
+        assert!(due_of(&soon, &mut told, start)[0].left == "Now");
         // Hours after it began there is nothing to remind of.
         assert!(due_of(&soon, &mut HashSet::new(), start + 7200).is_empty());
         // A whole day: at nine that morning.
         let day = Event { id: "d".into(), title: "Holiday".into(), start: 20_813 * 86400, end: 20_814 * 86400, all_day: true, remind: Some(-540), ..Default::default() };
         let nine = ics::instant(20_813, 9 * 3600, None);
         assert!(due_of(std::slice::from_ref(&day), &mut told, nine - 1).is_empty());
-        assert_eq!(due_of(&[day], &mut told, nine), [("Holiday".into(), "Today".into(), "All day".into())]);
+        assert_eq!(due_of(&[day], &mut told, nine), [Due { title: "Holiday".into(), left: "Today".into(), at: "All day".into(), join: None }]);
+    }
+
+    #[test]
+    fn meetings_can_be_joined() {
+        let link = "https://meet.google.com/abc-defg-hij";
+        let e = with_join(Event { id: "m".into(), title: format!("Standup {link}"), start: 1_000_000, end: 1_001_000, ..Default::default() });
+        assert!(e.title == "Standup" && e.remind == Some(JOIN));
+        let due = due_of(&[e], &mut HashSet::new(), 1_000_000 - 60);
+        assert!(due[0].left == "In 1 min" && due[0].join.as_deref() == Some(link));
+        let plain = Event { title: "Gym".into(), ..Default::default() };
+        assert_eq!(with_join(plain.clone()), plain);
     }
 
     #[test]

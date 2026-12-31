@@ -1,5 +1,8 @@
 //! Small Windows helpers: clock text, fullscreen detection, start with Windows.
-use std::path::{Path, PathBuf};
+use std::{
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+};
 use windows::{
     Win32::{
         Foundation::*,
@@ -161,6 +164,13 @@ pub fn open(what: &str) {
     let what = exact(what);
     unsafe {
         ShellExecuteW(None, w!("open"), &what, None, None, SW_SHOWNORMAL);
+    }
+}
+
+/// Shows a file in its folder.
+pub fn reveal(path: &str) {
+    if let Some(e) = program("explorer.exe") {
+        let _ = std::process::Command::new(e).raw_arg(format!("/select,\"{path}\"")).spawn();
     }
 }
 

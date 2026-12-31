@@ -1,5 +1,6 @@
 //! Reads a calendar file (iCalendar) and finds the next events, repeating ones included.
 use crate::{
+    offers,
     online::Card,
     store::{day_number, month_days, weekday},
     system,
@@ -23,6 +24,8 @@ struct Event {
     /// Which repeat this one replaces.
     instead_of: Option<(i64, i64)>,
     cancelled: bool,
+    /// Where to join it, when it is a video meeting.
+    join: Option<String>,
 }
 
 /// "20261223T193000Z" as a day number and seconds, or just a day.
@@ -116,6 +119,8 @@ fn parse(text: &str) -> Vec<Event> {
         let Some(e) = now.as_mut().filter(|_| inner == 0) else { continue };
         match name.as_str() {
             "SUMMARY" => e.title = value.replace("\\,", ",").replace("\\;", ";").replace("\\n", " ").replace("\\\\", "\\"),
+            // Where it is written differs from calendar to calendar.
+            "URL" | "LOCATION" | "DESCRIPTION" | "CONFERENCE" | "X-GOOGLE-CONFERENCE" | "X-MICROSOFT-SKYPETEAMSMEETINGURL" => e.join = e.join.take().or_else(|| offers::meeting(value)),
             "UID" => e.id = value.into(),
             "RRULE" => e.rule = value.to_uppercase(),
             "STATUS" => e.cancelled = value == "CANCELLED",
@@ -198,6 +203,13 @@ fn days(e: &Event, from: i64, to: i64) -> Vec<i64> {
 
 /// Starts (in seconds since 1970), all-day flags and titles of what is on now or coming up within two weeks.
 pub fn upcoming(text: &str, now: i64) -> Vec<(i64, bool, String)> {
+    coming(text, now).into_iter().map(|(start, all_day, title, _)| (start, all_day, title)).collect()
+}
+/// The same for video meetings only: when they start, their titles, and where to join.
+pub fn meetings(text: &str, now: i64) -> Vec<(i64, String, String)> {
+    coming(text, now).into_iter().filter(|e| !e.1).filter_map(|(start, _, title, join)| Some((start, title, join?))).collect()
+}
+fn coming(text: &str, now: i64) -> Vec<(i64, bool, String, Option<String>)> {
     let all = parse(text);
     let today = now / 86400;
     let mut out = vec![];
@@ -209,7 +221,7 @@ pub fn upcoming(text: &str, now: i64) -> Vec<(i64, bool, String)> {
             let start = instant(day, e.secs, e.zone.as_deref());
             let length = if e.all_day { e.length.max(86400) } else { e.length };
             if !moved && start + length > now && start < now + 14 * 86400 {
-                out.push((start, e.all_day, e.title.clone()));
+                out.push((start, e.all_day, e.title.clone(), e.join.clone()));
             }
         }
     }
@@ -319,6 +331,16 @@ mod tests {
             + &ev("SUMMARY:A very long ti\r\n tle\r\nBEGIN:VALARM\r\nSUMMARY:Reminder\r\nEND:VALARM\r\nDTSTART;VALUE=DATE:20261225")));
         let names: Vec<_> = upcoming(&c, now).into_iter().map(|e| e.2).collect();
         assert_eq!(names, ["On now", "Dinner, late", "A very long title"]);
+    }
+
+    #[test]
+    fn video_meetings() {
+        let c = cal(&(ev("SUMMARY:Standup\r\nDTSTART:20261224T090000Z\r\nDESCRIPTION:Hi\\nJoin: https://us02web.zoom.us/j/81\r\n 23?pwd=a\\nBye\r\nRRULE:FREQ=DAILY;COUNT=2")
+            + &ev("SUMMARY:Lunch\r\nDTSTART:20261224T120000Z\r\nLOCATION:Cafe https://example.com/menu")
+            + &ev("SUMMARY:Call\r\nDTSTART:20261224T150000Z\r\nX-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij")));
+        let got: Vec<_> = meetings(&c, at("20261224T000000")).into_iter().map(|(t, title, l)| ((t - at("20261224T000000")) / 3600, title, l)).collect();
+        let zoom = "https://us02web.zoom.us/j/8123?pwd=a";
+        assert_eq!(got, [(9, "Standup".into(), zoom.into()), (15, "Call".into(), "https://meet.google.com/abc-defg-hij".into()), (33, "Standup".into(), zoom.to_string())]);
     }
 
     #[test]

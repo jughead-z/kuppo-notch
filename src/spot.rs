@@ -19,7 +19,6 @@ use crate::{
 use std::{
     cell::RefCell,
     collections::HashMap,
-    os::windows::process::CommandExt,
     path::Path,
     sync::{
         Mutex,
@@ -404,11 +403,7 @@ impl Spot {
         let copies = matches!(r, Hit::Plain(Row::Sum(_)) | Hit::Order(_) | Hit::Copied(..));
         self.close(copies);
         match r {
-            Hit::File(f) if reveal => {
-                if let Some(e) = system::program("explorer.exe") {
-                    let _ = std::process::Command::new(e).raw_arg(format!("/select,\"{}\"", f.path)).spawn();
-                }
-            }
+            Hit::File(f) if reveal => system::reveal(&f.path),
             Hit::File(f) => taskbar::launch(&f.path, ""),
             Hit::Plain(Row::App(f)) => taskbar::launch(&f.target, ""),
             Hit::Plain(Row::Sum(s)) => tools::copy(&s),

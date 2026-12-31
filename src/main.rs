@@ -9,6 +9,7 @@ mod copies;
 mod cursor;
 mod cut;
 mod detect;
+mod downloads;
 mod events;
 mod find;
 mod glass;
@@ -23,6 +24,7 @@ mod messages;
 mod menu;
 mod mixer;
 mod motion;
+mod offers;
 mod online;
 mod orders;
 mod panel;
@@ -103,6 +105,8 @@ pub enum Event {
     Copied(copies::What),
     /// A message or another notification arrived.
     Message(messages::Message),
+    /// Files on their way into the Downloads folder.
+    Download(downloads::News),
     /// Something about newer versions.
     Update(update::News),
     /// The words of a song; nothing when nobody could be asked.
@@ -263,6 +267,20 @@ struct Alert {
     until: Instant,
 }
 
+/// Opening by pointing instead of clicking.
+#[derive(Default)]
+struct Rest {
+    /// Since when the pointer rests on the closed notch, or is away from the open one.
+    since: Option<Instant>,
+    /// It has to leave before it can open the notch again.
+    spent: bool,
+    /// When the pointer opened the notch; nothing when something else did.
+    opened: Option<Instant>,
+}
+/// So long the pointer must rest on the notch, and so long it may be away.
+const REST: Duration = Duration::from_millis(280);
+const AWAY: Duration = Duration::from_millis(500);
+
 /// The notch on one screen: its windows, what is going on there, and how it looks right now.
 struct Place {
     /// The screen it hangs on, in pixels.
@@ -287,6 +305,7 @@ struct Place {
     edge: taskbar::Edge,
     shown: bool,
     hover: Option<(f32, f32)>,
+    rest: Rest,
 
     w: Spring,
     h: Spring,
@@ -332,6 +351,7 @@ impl Place {
             edge: taskbar::Edge::default(),
             shown: true,
             hover: None,
+            rest: Rest::default(),
             w: Spring { x: 40., v: 0. },
             h: Spring { x: 0., v: 0. },
             rad: Spring { x: 8., v: 0. },
@@ -435,14 +455,18 @@ struct App {
     wall: Rgb,
     wall_path: Option<std::path::PathBuf>,
     tx: Tx,
-    /// False when another app already owns Ctrl+Alt+N.
-    shortcut: bool,
-    clip_shortcut: bool,
+    /// The keys that open the notch and those that save a clip; empty when other programs have them all.
+    shortcut: &'static str,
+    clip_shortcut: &'static str,
+    /// The notch opens when the pointer rests on it.
+    points: bool,
+    /// How much has arrived of the files being downloaded.
+    arriving: Option<u64>,
     recorder: Recorder,
     voice: Arc<AtomicBool>,
     /// Follows the clipboard, while the user wants its list. With it goes its shortcut.
     watch: Option<copies::Watch>,
-    copies_shortcut: bool,
+    copies_shortcut: &'static str,
     /// The keys that mute the microphones; empty when other programs have them all.
     mic_shortcut: &'static str,
     /// Who uses the microphone or the camera, whether that shows, and whether nothing hears the user.
@@ -724,10 +748,10 @@ impl App {
     /// Tells of what is about to begin.
     fn remind(&mut self) -> bool {
         let due = events::due(store::now());
-        for (title, left, at) in &due {
+        for events::Due { title, left, at, join } in &due {
             // Hidden in a game it is read later, when "in 10 min" isn't true any more.
             let text = if self.in_game() { at.clone() } else { format!("{left}  \u{B7}  {at}") };
-            self.messages.push_back(messages::Message { open: REMINDER.into(), app: "Calendar".into(), title: title.clone(), text, count: 1, heard: true, ..Default::default() });
+            self.messages.push_back(messages::Message { open: REMINDER.into(), app: "Calendar".into(), title: title.clone(), text, count: 1, heard: true, buttons: join.iter().cloned().map(messages::join).collect(), ..Default::default() });
         }
         if !due.is_empty() {
             sound::chime();
@@ -755,7 +779,7 @@ impl App {
             ask::too_long(&m.app, &mut m.text, &mut m.buttons);
         }
         self.asks = (!m.buttons.is_empty()).then(|| self.lay_buttons(&m));
-        let time = if m.ask != 0 { ask::PATIENCE } else { Duration::from_secs(if self.asks.is_some() { 14 } else { 6 }) };
+        let time = if m.ask != 0 { ask::PATIENCE } else { Duration::from_secs(if m.open == REMINDER && self.asks.is_some() { 60 } else if self.asks.is_some() { 14 } else { 6 }) };
         self.message = Some(m);
         self.alert = Some(Alert { text: String::new(), kind: Kind::Message, since, until: Instant::now() + time });
     }
@@ -830,6 +854,50 @@ impl App {
         self.at.edge.watch(at_edge, inside, held, Duration::from_millis(300), Instant::now())
     }
 
+    fn watch_rest(&mut self) -> bool {
+        if !self.points {
+            return false;
+        }
+        let (p, held) = taskbar::pointer();
+        let on = unsafe { PtInRect(&self.at.hit_rect, p) }.as_bool();
+        self.rest(on, held, Instant::now())
+    }
+    /// Opens the notch while the pointer rests on it, and closes it again once the pointer is gone. True when it did.
+    fn rest(&mut self, on: bool, held: bool, now: Instant) -> bool {
+        if self.at.open {
+            let busy = held || self.seek.is_some() || self.trim.is_some() || self.panel.grab.is_some() || self.panel.picking || self.panel.typing() || self.at.landing;
+            if self.at.rest.opened.is_none() || on || busy {
+                self.at.rest.since = None;
+            } else if now - *self.at.rest.since.get_or_insert(now) >= AWAY {
+                self.set_open(false);
+                return true;
+            }
+            return false;
+        }
+        // Whatever hangs there has clicks of its own, and a held button is about something else.
+        let taken = self.at.game || self.tucked() || self.at.landing || self.alert.is_some() || self.panel.picking || held;
+        self.at.rest.spent = on && (self.at.rest.spent || taken);
+        if !on || self.at.rest.spent {
+            self.at.rest.since = None;
+        } else if now - *self.at.rest.since.get_or_insert(now) >= REST {
+            self.kuppo.poke();
+            self.set_open(true);
+            self.at.rest.opened = Some(now);
+            return true;
+        }
+        false
+    }
+    /// The pointer may be about to open or close something, so it has to be looked at again soon.
+    fn rests(&self) -> bool {
+        self.points && self.places().any(|p| p.rest.since.is_some() || p.rest.opened.is_some() || p.hover.is_some() && !p.open)
+    }
+    /// What the closed notch counts: the time left, or how much has arrived.
+    fn badge(&self) -> Option<String> {
+        // With music, the cover is where the arrow would be.
+        let so_far = |n| if self.playing() { format!("\u{2193} {}", downloads::so_far(n)) } else { downloads::so_far(n) };
+        self.panel.badge().or(self.arriving.map(so_far))
+    }
+
     /// Resting width, height and corner radius for the current state.
     fn target(&self) -> (f32, f32, f32) {
         if self.hidden() {
@@ -859,7 +927,7 @@ impl App {
         if self.at.game {
             return (if self.tells_use() { 58. + LIGHT } else { 58. }, 18., 8.);
         }
-        let timing = self.panel.badge().is_some();
+        let timing = self.badge().is_some();
         let more = if self.has_kuppo { 26. } else { 0. } + if self.tells_use() { LIGHT } else { 0. };
         let (w, h) = if let Some((words, ..)) = self.sung() { (82. + self.sung_room(words), 32.) } else if self.playing() { (176., 32.) } else if timing { (112., 30.) } else { (92., 28.) };
         if self.at.hover.is_some() { (w + more + 8., h + 3., 14.) } else { (w + more, h, 13.) }
@@ -984,9 +1052,9 @@ impl App {
             self.watch = if on { copies::watch(self.tx.clone()) } else { None };
             unsafe {
                 if self.watch.is_some() {
-                    self.copies_shortcut = RegisterHotKey(Some(self.base), 3, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_X.0 as u32).is_ok();
-                } else if std::mem::take(&mut self.copies_shortcut) {
-                    let _ = UnregisterHotKey(Some(self.at.view), 3);
+                    self.copies_shortcut = take_keys(self.base, 3, VK_X, &COPIES_KEYS);
+                } else if !std::mem::take(&mut self.copies_shortcut).is_empty() {
+                    let _ = UnregisterHotKey(Some(self.base), 3);
                 }
             }
         }
@@ -1095,6 +1163,7 @@ impl App {
         }
         self.at.open = open;
         self.at.hover = None;
+        self.at.rest = Rest { spent: true, ..Default::default() };
         self.stop_seeking();
         if open { self.panel.opened() } else { self.panel.closed() }
         if !open {
@@ -1168,6 +1237,8 @@ impl App {
                 self.set_open(true);
             }
             Input::Menu if self.panel.picking => self.panel.picked(None),
+            // Meant for the closed notch, which opened by itself a moment earlier.
+            Input::Click(..) if self.at.rest.opened.is_some_and(|t| t.elapsed() < Duration::from_millis(350)) => {}
             Input::Click(x, y) if self.tells_message() => {
                 // It may have slid in right under a click meant for something else.
                 if self.alert.as_ref().is_some_and(|a| a.since.elapsed() < Duration::from_millis(400)) {
@@ -1189,6 +1260,10 @@ impl App {
                                 let done = copies::give(&copies::What::Files(vec![p.to_string_lossy().to_string()]));
                                 self.queue.push_front(if done { ("Clip copied. Paste it anywhere".into(), Kind::Good) } else { ("The clipboard is busy. Try again".into(), Kind::Warning) });
                             }
+                            messages::Press::CopyCode(c) => {
+                                let done = copies::give_secret(&c);
+                                self.queue.push_front(if done { ("Code copied".into(), Kind::Good) } else { ("The clipboard is busy. Try again".into(), Kind::Warning) });
+                            }
                             _ => {}
                         }
                     }
@@ -1205,7 +1280,11 @@ impl App {
                 if p.0 < wide - 42.
                     && let Some(m) = &self.message
                 {
-                    if m.open == REMINDER { self.open_calendar() } else { messages::open(m) }
+                    match m.buttons.last() {
+                        Some(b @ messages::Button { press: messages::Press::Show(_), .. }) => messages::press(m, b),
+                        _ if m.open == REMINDER => self.open_calendar(),
+                        _ => messages::open(m),
+                    }
                 }
             }
             Input::Click(x, y) if self.at.open && self.trim.is_some() => self.press_trim(x, y),
@@ -1463,6 +1542,7 @@ impl App {
         let mut screen = screen_items(&screen_choice(), &system::screens());
         screen.extend([
             line(),
+            item(34, "\u{E8B0}", "Open when I point at it").switch(self.points),
             item(15, "\u{E73F}", "Tuck away in browsers").switch(system::setting("NotchTuck")),
             item(22, "\u{E76E}", "Kuppo lives here").switch(self.has_kuppo),
             item(26, "\u{E765}", "Kuppo types along with you").switch(system::setting("KuppoTypes")).grey(!self.has_kuppo),
@@ -1487,6 +1567,10 @@ impl App {
             note("Windows still lists them all, and alarms still ring"),
             note("In fullscreen games, messages wait until you're done"),
             line(),
+            item(35, "\u{E896}", "Show downloads").switch(downloads::wanted()),
+            item(36, "\u{E714}", "Offer to join meetings from my private calendar").switch(events::meets()).grey(online::saved(online::Service::Calendar).is_none()),
+            note("Looks at that calendar every 15 minutes"),
+            line(),
             item(24, "\u{E8F2}", "Answer Claude Code here").switch(ask::CLAUDE.on.load(Ordering::Relaxed)).grey(!system::setting("MessageText")),
             item(27, "\u{E8F2}", "Answer Codex here").switch(ask::CODEX.on.load(Ordering::Relaxed)).grey(!system::setting("MessageText")),
             note("Adds a helper to their settings. Codex asks once to trust it"),
@@ -1495,7 +1579,7 @@ impl App {
             item(19, "\u{E713}", "Choose which apps may notify you"),
         ];
         vec![
-            item(10, "\u{E74E}", "Save last minute").hint(if self.clip_shortcut { "Ctrl+Alt+C" } else { "" }).grey(!rec),
+            item(10, "\u{E74E}", "Save last minute").hint(self.clip_shortcut).grey(!rec),
             item(11, "\u{E838}", "Open clips folder"),
             line(),
             item(1000, "\u{E714}", "Clips and voice").page(clips),
@@ -1510,8 +1594,8 @@ impl App {
                 None => item(29, "\u{E895}", "Look for a new version").hint(update::VERSION),
             },
             item(5, "\u{E721}", "Search this PC").hint(spot::shortcut()).grey(!spot::wanted()),
-            item(4, "\u{E8C8}", "Clipboard list").hint(if self.copies_shortcut { "Ctrl+Alt+X" } else { "" }),
-            item(3, "\u{E765}", "Open or close the notch").hint(if self.shortcut { "Ctrl+Alt+N" } else { "" }),
+            item(4, "\u{E8C8}", "Clipboard list").hint(self.copies_shortcut),
+            item(3, "\u{E765}", "Open or close the notch").hint(self.shortcut),
             line(),
             item(2, "\u{E7E8}", "Quit Notch"),
         ]
@@ -1636,6 +1720,15 @@ impl App {
             29 => {
                 if update::found().is_some() { self.update() } else { update::ask(self.tx.clone()) }
                 return false;
+            }
+            34 => {
+                self.points = !self.points;
+                system::set_setting("OpenByClick", !self.points);
+            }
+            35 => system::set_setting("Downloads", !downloads::wanted()),
+            36 => {
+                system::set_setting("NoMeetings", events::meets());
+                events::changed();
             }
             30 => system::set_setting("Updates", !system::setting("Updates")),
             28 => system::set_setting("AgentsTell", !system::setting("AgentsTell")),
@@ -1894,6 +1987,8 @@ impl App {
                     messages::queue(&mut self.messages, m);
                 }
             }
+            Event::Download(downloads::News::Running(n)) => self.arriving = n,
+            Event::Download(downloads::News::Done(path, size)) => messages::queue(&mut self.messages, downloads::message(&path, size, system::setting("MessageText"))),
             Event::Online(s, c) => self.panel.answered(s, c),
             Event::Update(update::News::Out(n)) => self.messages.push_back(update::message(&n)),
             Event::Update(update::News::Latest) => self.queue.push_back((format!("This is the latest  \u{B7}  {}", update::VERSION), Kind::Good)),
@@ -2032,7 +2127,7 @@ impl App {
         let tuck = on(self.tucked());
         let loud = on(self.tells_volume());
         let seeking = self.at.open && (self.seek.is_some() || self.at.hover.is_some_and(|p| self.progress_at(p).is_some()));
-        let badge = self.panel.badge().is_some();
+        let badge = self.badge().is_some();
         let light = on(self.tells_use() && !self.at.open && !self.at.landing && self.alert.is_none() && !self.tells_volume() && !self.tucked());
         let trims = on(self.trim.is_some());
         let spot = self.kuppo_spot();
@@ -2102,12 +2197,16 @@ impl App {
         // Collapsed layer.
         let plain = closed * (1. - self.at.f_words) * (1. - self.at.f_song) * (1. - self.at.f_warn) * (1. - self.at.f_volume) * (1. - self.at.f_message);
         // A running timer takes the clock's place.
-        let badge = self.panel.badge();
+        let badge = self.badge();
         let (label, ink) = badge.as_ref().map_or((&self.time, WHITE), |b| (b, self.accent.map(|v| 0.5 + 0.5 * v)));
         // With music, the cover has the left side, so the ring only shows without.
         let ring = self.at.f_badge * (1. - self.at.f_music) * (1. - self.at.f_game);
         let side = if self.has_kuppo { 26. } else { 0. };
-        r.ring(x + 19. + side, h / 2., 6.5, 2.6, self.panel.badge_part(), self.accent, plain * ring);
+        if self.arriving.is_some() && self.panel.badge().is_none() {
+            r.text("\u{E896}", Font::Icon, Center, Rect::new(x + 9. + side, 0., 20., h), ink, plain * ring);
+        } else {
+            r.ring(x + 19. + side, h / 2., 6.5, 2.6, self.panel.badge_part(), self.accent, plain * ring);
+        }
         // The light has the right end for itself.
         let inner = w - LIGHT * self.at.f_light * (1. - self.at.f_open);
         let shape = Rect { w: inner, ..shape };
@@ -2223,7 +2322,7 @@ impl App {
         let pic = Rect::new(s.x + 15., y + 13., 34., 34.);
         if m.icon.is_none() || !r.image(MESSAGE_ICON, pic, a) {
             r.round(pic, 10., self.accent, a * 0.9);
-            r.text(if m.open == REMINDER { "\u{E787}" } else { "\u{E8BD}" }, Font::Icon, Center, pic, [0.; 3], a);
+            r.text(if m.open == REMINDER { "\u{E787}" } else if m.app == downloads::APP { "\u{E896}" } else { "\u{E8BD}" }, Font::Icon, Center, pic, [0.; 3], a);
         }
         let from = if m.count > 1 { format!("{} new", m.count) } else if m.app == m.title { String::new() } else { m.app.clone() };
         let tag = r.width(&from, Font::Small).min(120.);
@@ -2497,30 +2596,46 @@ extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i
     push(Input::Foreground);
 }
 
-/// What mutes the microphones, on top of Ctrl+Alt+M. NVIDIA's overlay, among others, takes the first.
-const MIC_KEYS: [(HOT_KEY_MODIFIERS, &str); 2] = [(HOT_KEY_MODIFIERS(0), "Ctrl+Alt+M"), (MOD_SHIFT, "Ctrl+Alt+Shift+M")];
+/// What each shortcut is called, and what it is with Shift as well. NVIDIA's overlay, among others, takes Ctrl+Alt+M.
+type Keys = [&'static str; 2];
+const NOTCH_KEYS: Keys = ["Ctrl+Alt+N", "Ctrl+Alt+Shift+N"];
+const CLIP_KEYS: Keys = ["Ctrl+Alt+C", "Ctrl+Alt+Shift+C"];
+const COPIES_KEYS: Keys = ["Ctrl+Alt+X", "Ctrl+Alt+Shift+X"];
+const MIC_KEYS: Keys = ["Ctrl+Alt+M", "Ctrl+Alt+Shift+M"];
 /// The first of them that nobody else has.
-fn first_free(mut take: impl FnMut(HOT_KEY_MODIFIERS) -> bool) -> &'static str {
-    MIC_KEYS.iter().find(|k| take(k.0)).map_or("", |k| k.1)
+fn first_free(names: &Keys, mut take: impl FnMut(HOT_KEY_MODIFIERS) -> bool) -> &'static str {
+    [HOT_KEY_MODIFIERS(0), MOD_SHIFT].into_iter().zip(names).find(|k| take(k.0)).map_or("", |k| k.1)
+}
+/// Takes a shortcut for this window, and says which one it became.
+fn take_keys(window: HWND, id: i32, key: VIRTUAL_KEY, names: &Keys) -> &'static str {
+    let got = first_free(names, |more| unsafe { RegisterHotKey(Some(window), id, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT | more, key.0 as u32) }.is_ok());
+    if got != names[0] {
+        record::log(&format!("{} belongs to another program, instead: {got:?}", names[0]));
+    }
+    got
 }
 
-fn new_app(windows: (HWND, HWND), tx: Tx, commands: mpsc::Sender<Command>, listen: Arc<AtomicBool>, (shortcut, clip_shortcut): (bool, bool), clips: bool) -> Result<App> {
+fn new_app(windows: (HWND, HWND), tx: Tx, commands: mpsc::Sender<Command>, listen: Arc<AtomicBool>, (shortcut, clip_shortcut): (&'static str, &'static str), clips: bool) -> Result<App> {
+    let mut panel = Panel::new(store::Store::path(), Some(tx.clone()));
+    panel.clip_keys = clip_shortcut;
     Ok(App {
         at: Place::new(windows, chosen_screens(&screen_choice(), &system::screens())[0])?,
         others: vec![],
         base: windows.0,
         commands,
-        panel: Panel::new(store::Store::path(), Some(tx.clone())),
+        panel,
         typed_over: None,
         wall: NEUTRAL,
         wall_path: None,
         tx: tx.clone(),
         shortcut,
         clip_shortcut,
+        points: !system::setting("OpenByClick"),
+        arriving: None,
         recorder: Recorder::spawn(tx, clips),
         voice: listen,
         watch: None,
-        copies_shortcut: false,
+        copies_shortcut: "",
         mic_shortcut: "",
         users: vec![],
         light: inuse::wanted(),
@@ -2604,17 +2719,15 @@ fn main() -> Result<()> {
         });
         let (view, hit) = make_windows()?;
         WAKE.store(view.0 as isize, Ordering::Relaxed);
-        let keys = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
-        let shortcut = RegisterHotKey(Some(view), 1, keys, VK_N.0 as u32).is_ok();
-        let clip_shortcut = RegisterHotKey(Some(view), 2, keys, VK_C.0 as u32).is_ok();
+        let shortcut = take_keys(view, 1, VK_N, &NOTCH_KEYS);
+        let clip_shortcut = take_keys(view, 2, VK_C, &CLIP_KEYS);
         let fg = EVENT_SYSTEM_FOREGROUND;
         SetWinEventHook(fg, fg, None, Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT);
 
         let (commands, command_rx) = mpsc::channel();
         let mut app = new_app((view, hit), Tx(tx.clone()), commands, listen, (shortcut, clip_shortcut), system::setting("Clips") && !trial)?;
-        app.mic_shortcut = first_free(|more| RegisterHotKey(Some(view), 4, keys | more, VK_M.0 as u32).is_ok());
-        if app.mic_shortcut != MIC_KEYS[0].1 {
-            record::log(&format!("Ctrl+Alt+M belongs to another program, muting with: {}", app.mic_shortcut));
+        app.mic_shortcut = take_keys(view, 4, VK_M, &MIC_KEYS);
+        if app.mic_shortcut != MIC_KEYS[0] {
             // Otherwise the keys would seem to do nothing. Once is enough.
             if !trial && !app.mic_shortcut.is_empty() && system::setting("MicKeyNews") {
                 system::set_setting("MicKeyNews", false);
@@ -2639,6 +2752,7 @@ fn main() -> Result<()> {
         messages::SOUND.store(system::setting("MessageSound"), Ordering::Relaxed);
         messages::spawn(Tx(tx.clone()));
         agents::spawn(Tx(tx.clone()));
+        downloads::spawn(Tx(tx.clone()));
         if !trial {
             // Also puts the settings right when Notch.exe has moved.
             ask::ALL.into_iter().filter(|w| w.wanted()).for_each(|w| _ = w.set(true));
@@ -2728,6 +2842,7 @@ fn main() -> Result<()> {
                 }
             }
             dirty |= app.on_each(App::watch_edge);
+            dirty |= app.on_each(App::watch_rest);
             let dt = frame.elapsed().as_secs_f32().min(1. / 30.);
             frame = Instant::now();
             let moving = app.step(dt);
@@ -2750,7 +2865,7 @@ fn main() -> Result<()> {
             dirty = false;
             // Drawing may have set something new in motion.
             if !moving && !app.panel.moving() {
-                MsgWaitForMultipleObjects(None, false, if live { 28 } else if app.places().any(|p| p.covered && !p.game) || app.volume.is_some() { 100 } else if may_type { 200 } else { 1000 }, QS_ALLINPUT);
+                MsgWaitForMultipleObjects(None, false, if live { 28 } else if app.rests() { 50 } else if app.places().any(|p| p.covered && !p.game) || app.volume.is_some() { 100 } else if may_type { 200 } else { 1000 }, QS_ALLINPUT);
             }
         }
     }
@@ -2792,11 +2907,12 @@ mod tests {
         let (view, hit) = (win(), win());
         let (tx, _) = mpsc::channel();
         let (commands, told) = mpsc::channel();
-        let mut a = new_app((view, hit), Tx(tx), commands, Arc::default(), (true, true), false).unwrap();
+        let mut a = new_app((view, hit), Tx(tx), commands, Arc::default(), (NOTCH_KEYS[0], CLIP_KEYS[0]), false).unwrap();
         // One pixel per unit, whatever screen this runs on, and nothing of the user's.
         a.at.r.release();
         a.at.r = new_renderer(view, sharp()).unwrap();
         (a.at.scale, a.at.game, a.at.covered, a.has_kuppo) = (1., false, false, false);
+        a.points = true;
         a.panel = Panel::new(std::env::temp_dir().join("notch-test-none.json"), None);
         (a.time, a.date) = ("1:21 PM".into(), "Thursday, December 24".into());
         (a.accent, a.wall) = ([1.0, 0.62, 0.48], [1.0, 0.62, 0.48]);
@@ -2820,9 +2936,76 @@ mod tests {
 
     #[test]
     fn mutes_with_keys_that_are_free() {
-        assert_eq!(first_free(|_| true), "Ctrl+Alt+M");
-        assert_eq!(first_free(|more| more == MOD_SHIFT), "Ctrl+Alt+Shift+M");
-        assert_eq!(first_free(|_| false), "");
+        assert_eq!(first_free(&MIC_KEYS, |_| true), "Ctrl+Alt+M");
+        assert_eq!(first_free(&MIC_KEYS, |more| more == MOD_SHIFT), "Ctrl+Alt+Shift+M");
+        assert_eq!(first_free(&MIC_KEYS, |_| false), "");
+    }
+
+    #[test]
+    fn opens_when_pointed_at() {
+        let (mut a, _told) = test_app();
+        settle(&mut a);
+        let t = Instant::now();
+        let at = |ms: u64| t + Duration::from_millis(ms);
+        // Passing by does nothing, and neither does a window being dragged there.
+        assert!(!a.rest(true, false, at(0)) && !a.rest(true, false, at(200)) && !a.rest(false, false, at(250)));
+        assert!(!a.rest(true, false, at(300)) && !a.rest(true, true, at(400)) && !a.rest(true, false, at(2000)) && !a.at.open);
+        a.rest(false, false, at(2100));
+        assert!(!a.rest(true, false, at(2200)) && a.rest(true, false, at(2500)) && a.at.open);
+        // The click that was meant to open it hits nothing.
+        a.at.rest.opened = Some(Instant::now());
+        a.input(Input::Click(190, 200));
+        assert!(a.at.open);
+        // A short way out is forgiven.
+        assert!(!a.rest(false, false, at(3000)) && !a.rest(true, false, at(3300)) && !a.rest(false, false, at(3600)));
+        assert!(a.rest(false, false, at(4200)) && !a.at.open);
+        // Closed by hand it stays closed until the pointer has left; opened by hand it stays open.
+        a.set_open(true);
+        assert!(!a.rest(false, false, at(5000)) && !a.rest(false, false, at(9000)) && a.at.open);
+        a.set_open(false);
+        assert!(!a.rest(true, false, at(9100)) && !a.rest(true, false, at(9900)) && !a.at.open);
+    }
+
+    #[test]
+    fn downloads_show_in_the_notch() {
+        let (mut a, _told) = test_app();
+        settle(&mut a);
+        let plain = a.at.w.x;
+        a.event(Event::Download(downloads::News::Running(Some(34_000_000))));
+        settle(&mut a);
+        assert!(a.badge().as_deref() == Some("34 MB") && a.at.w.x > plain);
+        save(&a, "download");
+        a.has_kuppo = true;
+        settle(&mut a);
+        save(&a, "download-kuppo");
+        a.track = Some(song(30.));
+        settle(&mut a);
+        save(&a, "download-music");
+        (a.track, a.has_kuppo) = (None, false);
+        a.event(Event::Download(downloads::News::Running(None)));
+        a.event(Event::Download(downloads::News::Done("C:\\none\\Quarterly report with a rather long name 2026.pdf".into(), 34_000_000)));
+        settle(&mut a);
+        assert!(a.badge().is_none() && a.tells_message() && a.message.as_ref().is_some_and(|m| m.buttons.len() == 2));
+        save(&a, "download-done");
+    }
+
+    #[test]
+    fn codes_and_meetings_have_buttons() {
+        let (mut a, _told) = test_app();
+        a.has_kuppo = true;
+        let code = messages::Button { label: "Copy 482913".into(), press: messages::Press::CopyCode("482913".into()) };
+        a.show_message(messages::Message { app: "Mail".into(), title: "Example Bank".into(), text: "Your verification code is 482913. It works for ten minutes.".into(), count: 1, buttons: vec![code], ..Default::default() }, Instant::now());
+        settle(&mut a);
+        save(&a, "code");
+        let start = store::now() + 60;
+        a.alert = None;
+        events::soon(vec![events::Event { id: "meeting".into(), title: "Standup".into(), start, end: start + 900, remind: Some(1), join: Some("https://meet.google.com/abc-defg-hij".into()), ..Default::default() }]);
+        assert!(a.remind());
+        settle(&mut a);
+        let m = a.message.as_ref().unwrap();
+        assert!(m.title == "Standup" && m.buttons == [messages::join("https://meet.google.com/abc-defg-hij".into())]);
+        assert!(a.alert.as_ref().unwrap().until > Instant::now() + Duration::from_secs(40));
+        save(&a, "meeting");
     }
     #[test]
     fn shows_who_listens() {
