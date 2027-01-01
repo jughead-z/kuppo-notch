@@ -1,6 +1,6 @@
 //! New messages and other notifications, as Windows itself gets them. They are shown and forgotten:
 //! nothing is saved or sent anywhere.
-use crate::{Event, Tx, ask, buttons, offers, quiet, sound, store::Store, system, taskbar};
+use crate::{Event, Tx, ask, buttons, offers, quiet, reader, sound, store::Store, system, taskbar};
 use std::{
     cell::Cell,
     collections::{BTreeSet, HashSet},
@@ -220,6 +220,25 @@ fn offered(title: &str, text: &str) -> Vec<Button> {
 pub fn join(link: String) -> Button {
     Button { label: "Join".into(), press: Press::Link(link) }
 }
+/// What a QR code on the screen said. It is copied already; a link only opens when the user wants it.
+pub fn scanned(said: String) -> Message {
+    let host = host(&said);
+    let buttons = host.iter().map(|_| Button { label: "Open link".into(), press: Press::Link(said.clone()) }).collect();
+    // Which site it leads to matters most, and a long link would hide that.
+    let title = host.map_or("QR code copied".into(), |h| format!("Copied: {h}"));
+    Message { open: reader::CODE.into(), app: "QR code".into(), title, text: tidy(&said), count: 1, heard: true, buttons, ..Default::default() }
+}
+/// The site of a web link that is all there is, without the name and password it may carry.
+fn host(link: &str) -> Option<String> {
+    let low = link.to_lowercase();
+    let rest = low.strip_prefix("https://").or(low.strip_prefix("http://"))?;
+    if link.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    // Browsers read a backslash as a slash.
+    let site = rest.split(['/', '?', '#', '\\']).next()?.rsplit('@').next()?;
+    (!site.is_empty()).then(|| site.into())
+}
 fn words(n: &UserNotification) -> Option<Message> {
     let mut lines = vec![];
     for b in n.Notification().ok()?.Visual().ok()?.Bindings().ok()? {
@@ -437,6 +456,22 @@ pub fn queue(waiting: &mut std::collections::VecDeque<Message>, mut m: Message) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_where_a_code_leads() {
+        let of = |s: &str| {
+            let m = scanned(s.into());
+            (m.title, m.buttons.len())
+        };
+        assert_eq!(of("https://Example.com/a?b"), ("Copied: example.com".into(), 1));
+        // What is before the @ only looks like the site.
+        assert_eq!(of("https://bank.com@evil.test/login"), ("Copied: evil.test".into(), 1));
+        assert_eq!(of("https://evil.test\\@bank.com"), ("Copied: evil.test".into(), 1));
+        // Only web links can be opened.
+        for other in ["file:///C:/x.exe", "ms-settings:", "WIFI:S:Home;;", "see https://a.b", "https://a.b\ncalc", "https://"] {
+            assert_eq!(of(other), ("QR code copied".into(), 0), "{other}");
+        }
+    }
 
     #[test]
     fn only_new_ones() {

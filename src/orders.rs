@@ -20,6 +20,8 @@ pub enum Order {
     Mic(bool),
     Clip,
     Colour,
+    /// Copies text or a QR code from the screen.
+    Read,
     Lock,
     /// Puts something from the clipboard list where the user was typing.
     Paste(u64),
@@ -28,7 +30,7 @@ pub enum Order {
 }
 
 /// What each begins with, its picture, and what it does.
-pub const ALL: [(&str, &str, &str); 8] = [
+pub const ALL: [(&str, &str, &str); 9] = [
     ("timer ", "\u{E916}", "Starts a timer: timer 10, timer 90s, timer 1h 30m"),
     ("todo ", "\u{E73A}", "Adds to your to-do list: todo buy milk"),
     ("note ", "\u{E70B}", "Adds a line to your notes: note the door code"),
@@ -37,6 +39,7 @@ pub const ALL: [(&str, &str, &str); 8] = [
     ("clip it", "\u{E714}", "Saves the last minute"),
     ("colour", "\u{EF3C}", "Picks a colour from the screen"),
     ("lock", "\u{E72E}", "Locks this PC"),
+    ("copy text", "\u{E8C8}", "Copies text or a QR code from the screen"),
 ];
 
 /// What the text asks for. The most likely comes first; nothing when it is no command.
@@ -63,6 +66,7 @@ pub fn read(text: &str, voices: &[Voice]) -> Vec<Order> {
         ("clip", "it" | "that") => vec![Order::Clip],
         ("colour" | "color", "" | "picker") => vec![Order::Colour],
         ("lock", "") => vec![Order::Lock],
+        ("copy" | "read", "text" | "qr" | "code" | "qr code") | ("qr" | "ocr", "" | "code") => vec![Order::Read],
         _ => vec![],
     }
 }
@@ -186,6 +190,7 @@ mod tests {
             assert_eq!(one(t), None, "{t}");
         }
         assert_eq!(read("?", &v).len(), ALL.len());
+        assert!(["copy text", "read text", "QR", "qr code"].iter().all(|t| read(t, &v) == [Read]));
     }
     #[test]
     fn finishes_beginnings() {

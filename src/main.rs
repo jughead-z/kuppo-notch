@@ -30,6 +30,7 @@ mod orders;
 mod panel;
 mod quick;
 mod quiet;
+mod reader;
 mod record;
 mod render;
 mod setup;
@@ -101,6 +102,8 @@ pub enum Event {
     Wallpaper(Rgb),
     /// Windows' volume was changed, and whether it is muted.
     Volume(f32, bool),
+    /// What the user marked on the screen says.
+    Read(reader::Told),
     /// Something was copied while the clipboard list is on.
     Copied(copies::What),
     /// A message or another notification arrived.
@@ -150,6 +153,8 @@ enum Input {
     ClipKey,
     CopiesKey,
     MicKey,
+    /// Copies text from the screen; how long to wait before.
+    Read(Duration),
     /// Something was typed into the search for the notch to do.
     Orders,
     /// From quick settings: pick a colour, start or stop a focus round.
@@ -281,7 +286,13 @@ enum Kind {
     Good,
     /// What it says is in `App::message`.
     Message,
+    /// The headset was switched on.
+    Headset,
 }
+/// Size and corners of the notch when it greets the headset.
+const GREETING: (f32, f32, f32) = (244., 52., 22.);
+/// How long the search, the menu and the open notch need to fade away.
+const FADE: Duration = Duration::from_millis(350);
 /// Size and corners of the notch with a message in it.
 const MESSAGE: (f32, f32, f32) = (356., 60., 24.);
 /// The tallest text of a message with buttons, and the height of a button.
@@ -507,6 +518,11 @@ struct App {
     copies_shortcut: &'static str,
     /// The keys that mute the microphones; empty when other programs have them all.
     mic_shortcut: &'static str,
+    /// Since when the headset is there without having been greeted, and from when on the next greeting may be.
+    greets: Option<Instant>,
+    greet_after: Instant,
+    /// The keys that copy text from the screen.
+    read_shortcut: &'static str,
     /// Until when the usual keys may still come free, see `settle_keys`.
     keys_settle: Option<Instant>,
     /// Who uses the microphone or the camera, whether that shows, and whether nothing hears the user.
@@ -736,6 +752,7 @@ impl App {
             Note(t) => self.panel.add_note(&t).map(|_| "Added to your notes".into()),
             Focus => return self.input(Input::Focus),
             Colour => return self.input(Input::PickColour),
+            Read => return self.input(Input::Read(FADE)),
             Clip => return self.clip(),
             Mic(on) => return inuse::mute_soon(self.tx.clone(), Some(on)),
             Mute(None, on) => {
@@ -970,6 +987,9 @@ impl App {
         if self.tells_message() {
             return (MESSAGE.0 + if self.has_kuppo { 38. } else { 0. }, self.asks.as_ref().map_or(MESSAGE.1, |a| a.2), MESSAGE.2);
         }
+        if self.alert.as_ref().is_some_and(|a| a.kind == Kind::Headset) {
+            return (GREETING.0 + if self.has_kuppo { 42. } else { 0. }, GREETING.1, GREETING.2);
+        }
         if self.alert.is_some() {
             return (290., 34., 15.);
         }
@@ -999,6 +1019,7 @@ impl App {
         }
         match self.alert.as_ref().map(|a| a.kind) {
             Some(Kind::Message) => (28., 1.35, 1.),
+            Some(Kind::Headset) => (27., 1.25, 1.),
             Some(Kind::Song) => old,
             Some(_) => (24., 1.05, 1.),
             None if self.at.game || self.tells_volume() => old,
@@ -1010,7 +1031,7 @@ impl App {
         use kuppo::Mood::*;
         match self.alert.as_ref().map(|a| a.kind) {
             Some(Kind::Warning) => Worried,
-            Some(Kind::Good | Kind::Message) => Happy,
+            Some(Kind::Good | Kind::Message | Kind::Headset) => Happy,
             _ if self.playing() => Music,
             _ if system::idle_seconds() > 300 => Asleep,
             _ => Calm,
@@ -1107,6 +1128,7 @@ impl App {
             better_keys(w, 3, VK_X, &COPIES_KEYS, &mut self.copies_shortcut);
         }
         better_keys(w, 4, VK_M, &MIC_KEYS, &mut self.mic_shortcut);
+        better_keys(w, READ_ID, VK_T, &READ_KEYS, &mut self.read_shortcut);
         self.panel.clip_keys = self.clip_shortcut;
         if now < until {
             return;
@@ -1365,6 +1387,7 @@ impl App {
                     match m.buttons.last() {
                         Some(b @ messages::Button { press: messages::Press::Show(_), .. }) => messages::press(m, b),
                         _ if m.open == REMINDER => self.open_calendar(),
+                        _ if m.open == reader::CODE => {}
                         _ => messages::open(m),
                     }
                 }
@@ -1452,6 +1475,12 @@ impl App {
                 self.check_game(true);
             }
             Input::ClipKey => self.clip(),
+            Input::Read(wait) => {
+                // It would be in the way.
+                let wait = if self.at.open { wait.max(FADE) } else { wait };
+                self.set_open(false);
+                reader::start(self.tx.clone(), self.accent, wait);
+            }
             Input::MicKey => inuse::mute_soon(self.tx.clone(), None),
             Input::Orders => orders::given().into_iter().for_each(|o| self.obey(o)),
             Input::CopiesKey => {
@@ -1649,6 +1678,7 @@ impl App {
             note("In fullscreen games, messages wait until you're done"),
             line(),
             item(35, "\u{E896}", "Show downloads").switch(downloads::wanted()),
+            item(37, "\u{E95B}", "Show my headset when it connects").switch(system::setting("HeadsetTell")),
             item(36, "\u{E714}", "Offer to join meetings from my private calendar").switch(events::meets()).grey(online::saved(online::Service::Calendar).is_none()),
             note("Looks at that calendar every 15 minutes"),
             line(),
@@ -1675,6 +1705,7 @@ impl App {
                 None => item(29, "\u{E895}", "Look for a new version").hint(update::VERSION),
             },
             item(5, "\u{E721}", "Search this PC").hint(spot::shortcut()).grey(!spot::wanted()),
+            item(6, "\u{E8D2}", "Copy text or a QR code").hint(self.read_shortcut),
             item(4, "\u{E8C8}", "Clipboard list").hint(self.copies_shortcut),
             item(3, "\u{E765}", "Open or close the notch").hint(self.shortcut),
             line(),
@@ -1696,6 +1727,10 @@ impl App {
             }
             4 => {
                 push(Input::CopiesKey);
+                return false;
+            }
+            6 => {
+                push(Input::Read(FADE));
                 return false;
             }
             5 => {
@@ -1747,6 +1782,7 @@ impl App {
                 self.has_kuppo = !self.has_kuppo;
                 system::set_setting("Kuppo", self.has_kuppo);
             }
+            37 => system::set_setting("HeadsetTell", !system::setting("HeadsetTell")),
             26 => system::set_setting("KuppoTypes", !system::setting("KuppoTypes")),
             20 => {
                 let on = !switch::wanted();
@@ -2088,6 +2124,17 @@ impl App {
             }
             Event::Apps(all) => self.panel.apps_found(all),
             Event::Wallpaper(c) => self.wall = c,
+            Event::Read(told) => {
+                use reader::Told::*;
+                let words = |n: usize| if n == 1 { "1 word".into() } else { format!("{n} words") };
+                self.queue.push_front(match told {
+                    Text(t) => (format!("Text copied  \u{B7}  {}", words(t.split_whitespace().count())), Kind::Good),
+                    Code(c) => return self.messages.push_front(messages::scanned(c)),
+                    Nothing => ("No text or QR code found there".into(), Kind::Warning),
+                    NoLanguage => ("Windows has no language to read with".into(), Kind::Warning),
+                    Busy => ("The clipboard is busy. Try again".into(), Kind::Warning),
+                });
+            }
             Event::Copied(what) => {
                 self.panel.copied(what);
                 self.follow_copies();
@@ -2100,6 +2147,7 @@ impl App {
             }
             Event::Headset(b) => {
                 self.warn("Headset", self.headset, b);
+                self.meet_headset(b, Instant::now());
                 self.headset = b;
             }
             Event::Mouse(b) => {
@@ -2115,6 +2163,34 @@ impl App {
         std::mem::replace(&mut self.laptop, now) != now
     }
 
+    /// Some dongles are there all the time, so a battery that answers at last counts as well.
+    fn meet_headset(&mut self, new: Option<Slot>, now: Instant) {
+        match (self.headset, new) {
+            (None, Some(_)) | (Some(Slot::Connected), Some(Slot::Battery(_))) => {
+                if now >= self.greet_after && self.greets.is_none() && system::setting("HeadsetTell") {
+                    self.greets = Some(now);
+                }
+            }
+            (_, None) => self.greets = None,
+            _ => {}
+        }
+    }
+    /// Shows it once the battery is known, or without when that takes too long. True when it did.
+    fn greet_headset(&mut self, now: Instant) -> bool {
+        let Some(since) = self.greets else { return false };
+        if !matches!(self.headset, Some(Slot::Battery(_))) && now - since < Duration::from_secs(8) {
+            return false;
+        }
+        self.greets = None;
+        // A battery that answers only now, or a bad connection, is no news.
+        self.greet_after = now + Duration::from_secs(90);
+        // After a game it would be old news.
+        if self.in_game() {
+            return false;
+        }
+        self.queue.push_back((String::new(), Kind::Headset));
+        true
+    }
     fn warn(&mut self, name: &str, old: Option<Slot>, new: Option<Slot>) {
         let old = if let Some(Slot::Battery(b)) = old { Some(b) } else { None };
         if let Some(Slot::Battery(b)) = new && crossed_low(old, b) {
@@ -2128,7 +2204,11 @@ impl App {
             self.alert = None;
         }
         if self.alert.is_none() && !self.places().any(|p| p.landing) && !self.at.open && !self.all_hidden() && let Some((text, kind)) = self.queue.pop_front() {
-            let time = Duration::from_millis(if kind == Kind::Warning { 5000 } else { 2800 });
+            let time = Duration::from_millis(match kind {
+                Kind::Warning => 5000,
+                Kind::Headset => 3800,
+                _ => 2800,
+            });
             if kind == Kind::Good {
                 self.flash = 1.;
             }
@@ -2309,6 +2389,7 @@ impl App {
                 r.text(&a.text, Font::Time, Left, area, WHITE, closed * self.at.f_song);
             }
             Some(a) if a.kind == Kind::Message => {}
+            Some(a) if a.kind == Kind::Headset => self.draw_headset(shape, closed * self.at.f_warn),
             Some(a) => {
                 let c = if a.kind == Kind::Good { GREEN } else { RED };
                 // Beside Kuppo, not under him.
@@ -2418,7 +2499,7 @@ impl App {
         let pic = Rect::new(s.x + 15., y + 13., 34., 34.);
         if m.icon.is_none() || !r.image(MESSAGE_ICON, pic, a) {
             r.round(pic, 10., self.accent, a * 0.9);
-            r.text(if m.open == REMINDER { "\u{E787}" } else if m.app == downloads::APP { "\u{E896}" } else { "\u{E8BD}" }, Font::Icon, Center, pic, [0.; 3], a);
+            r.text(if m.open == REMINDER { "\u{E787}" } else if m.app == downloads::APP { "\u{E896}" } else if m.open == reader::CODE { "\u{ED14}" } else { "\u{E8BD}" }, Font::Icon, Center, pic, [0.; 3], a);
         }
         let from = if m.count > 1 { format!("{} new", m.count) } else if m.app == m.title { String::new() } else { m.app.clone() };
         let tag = r.width(&from, Font::Small).min(120.);
@@ -2501,6 +2582,27 @@ impl App {
             r.unsquish();
         }
         Ok(())
+    }
+
+    /// The headset that was just switched on, with how full it is.
+    fn draw_headset(&self, s: Rect, a: f32) {
+        let r = &self.at.r;
+        let side = if self.has_kuppo { 42. } else { 0. };
+        // It comes up into place while the notch grows.
+        let middle = s.h - GREETING.1 / 2.;
+        let pic = Rect::new(s.x + side + 12., middle - 16., 32., 32.);
+        r.round(pic, 16., self.accent, a * 0.9);
+        r.text("\u{E95B}", Font::Icon, Center, pic, [0.; 3], a);
+        let battery = if let Some(Slot::Battery(b)) = self.headset { Some(b) } else { None };
+        let below = if battery.is_some_and(|b| b.charging) { "Charging" } else { "Connected" };
+        r.text("Headset", Font::Time, Left, Rect::new(pic.x + 43., middle - 18., 110., 19.), WHITE, a);
+        r.text(below, Font::Small, Left, Rect::new(pic.x + 43., middle, 110., 17.), WHITE, a * 0.65);
+        if let Some(b) = battery {
+            let c = if b.low() { RED } else { GREEN };
+            let x = s.x + s.w - 32.;
+            r.ring(x, middle, 15., 3., b.level as f32 / 100., c, a);
+            r.text(&b.level.to_string(), Font::Tiny, Center, Rect::new(x - 15., middle - 10., 30., 20.), WHITE, a);
+        }
     }
 
     /// Bottom row of the open notch: batteries, and the clock when music fills the top.
@@ -2670,6 +2772,7 @@ extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             6 => Input::Focus,
             7 => Input::Calendar,
             8 => Input::Orders,
+            9 => Input::Read(Duration::ZERO),
             _ => Input::Hotkey,
         }),
         WM_DISPLAYCHANGE | WM_DPICHANGED => from(Input::Display),
@@ -2704,6 +2807,9 @@ const NOTCH_KEYS: Keys = ["Ctrl+Alt+N", "Ctrl+Alt+Shift+N"];
 const CLIP_KEYS: Keys = ["Ctrl+Alt+C", "Ctrl+Alt+Shift+C"];
 const COPIES_KEYS: Keys = ["Ctrl+Alt+X", "Ctrl+Alt+Shift+X"];
 const MIC_KEYS: Keys = ["Ctrl+Alt+M", "Ctrl+Alt+Shift+M"];
+const READ_KEYS: Keys = ["Ctrl+Alt+T", "Ctrl+Alt+Shift+T"];
+/// The numbers between are what the bar asks for.
+const READ_ID: i32 = 9;
 /// The first of them that nobody else has.
 fn first_free(names: &Keys, mut take: impl FnMut(HOT_KEY_MODIFIERS) -> bool) -> &'static str {
     [HOT_KEY_MODIFIERS(0), MOD_SHIFT].into_iter().zip(names).find(|k| take(k.0)).map_or("", |k| k.1)
@@ -2752,6 +2858,10 @@ fn new_app(windows: (HWND, HWND), tx: Tx, commands: mpsc::Sender<Command>, liste
         watch: None,
         copies_shortcut: "",
         mic_shortcut: "",
+        read_shortcut: "",
+        greets: None,
+        // Whatever is found at first was there before.
+        greet_after: Instant::now() + Duration::from_secs(45),
         keys_settle: None,
         users: vec![],
         light: inuse::wanted(),
@@ -2843,6 +2953,7 @@ fn main() -> Result<()> {
         let (commands, command_rx) = mpsc::channel();
         let mut app = new_app((view, hit), Tx(tx.clone()), commands, listen, (shortcut, clip_shortcut), system::setting("Clips") && !trial)?;
         app.mic_shortcut = take_keys(view, 4, VK_M, &MIC_KEYS);
+        app.read_shortcut = take_keys(view, READ_ID, VK_T, &READ_KEYS);
         app.keys_settle = Some(Instant::now() + Duration::from_secs(10));
         media::spawn(Tx(tx.clone()), command_rx);
         inuse::spawn(Tx(tx.clone()));
@@ -2901,7 +3012,7 @@ fn main() -> Result<()> {
                     }
                     taskbar::end_guard();
                     // The next one wants the same keys.
-                    (1..=4).for_each(|id| _ = UnregisterHotKey(Some(view), id));
+                    [1, 2, 3, 4, READ_ID].into_iter().for_each(|id| _ = UnregisterHotKey(Some(view), id));
                     // Only one Notch may run, and this one is as good as gone.
                     let _ = CloseHandle(single);
                     update::start_new();
@@ -2936,6 +3047,7 @@ fn main() -> Result<()> {
                 app.check_wallpaper();
                 dirty |= app.on_each(App::check_cover);
                 dirty |= app.check_battery(battery::laptop());
+                dirty |= app.greet_headset(second);
                 dirty |= app.kuppo_thinks();
                 app.keep_company();
                 bar::FOCUS.store(app.panel.store.focus.timer.is_some(), Ordering::Relaxed);
@@ -3052,6 +3164,53 @@ mod tests {
         assert_eq!(first_free(&MIC_KEYS, |_| true), "Ctrl+Alt+M");
         assert_eq!(first_free(&MIC_KEYS, |more| more == MOD_SHIFT), "Ctrl+Alt+Shift+M");
         assert_eq!(first_free(&MIC_KEYS, |_| false), "");
+    }
+
+    #[test]
+    fn greets_the_headset() {
+        let (mut a, _told) = test_app();
+        settle(&mut a);
+        let (t, s) = (a.greet_after, Duration::from_secs);
+        let full = Some(Slot::Battery(b(80, false)));
+        let meet = |a: &mut App, new, at| {
+            a.meet_headset(new, at);
+            a.headset = new;
+            a.greet_headset(at)
+        };
+        // What is there from the start is no news.
+        assert!(!meet(&mut a, full, t - s(30)) && a.greets.is_none());
+        assert!(!meet(&mut a, None, t) && !meet(&mut a, Some(Slot::Connected), t + s(10)));
+        // It waits for the battery, and says it once.
+        assert!(meet(&mut a, full, t + s(12)) && !a.greet_headset(t + s(13)));
+        assert!(!meet(&mut a, None, t + s(20)) && !meet(&mut a, full, t + s(25)) && a.greets.is_none());
+        // A dongle that is always there, with the headset switched on later.
+        assert!(!meet(&mut a, Some(Slot::Connected), t + s(200)) && meet(&mut a, full, t + s(300)));
+        // One that never tells its battery.
+        assert!(!meet(&mut a, None, t + s(400)) && !meet(&mut a, Some(Slot::Connected), t + s(500)));
+        assert!(!a.greet_headset(t + s(505)) && a.greet_headset(t + s(509)));
+        a.queue.truncate(1);
+        a.headset = full;
+        settle(&mut a);
+        assert!(a.alert.as_ref().is_some_and(|a| a.kind == Kind::Headset) && a.at.h.x > 50.);
+        save(&a, "headset");
+        (a.has_kuppo, a.headset) = (true, Some(Slot::Connected));
+        settle(&mut a);
+        save(&a, "headset-kuppo");
+    }
+
+    #[test]
+    fn tells_what_was_read() {
+        let (mut a, _told) = test_app();
+        settle(&mut a);
+        a.event(Event::Read(reader::Told::Text("two words".into())));
+        assert!(a.queue.pop_front().is_some_and(|q| q.0.ends_with("2 words") && q.1 == Kind::Good));
+        a.event(Event::Read(reader::Told::Nothing));
+        assert!(a.queue.pop_front().is_some_and(|q| q.1 == Kind::Warning));
+        a.event(Event::Read(reader::Told::Code("https://kuppo.devcriss.com/start".into())));
+        settle(&mut a);
+        let m = a.message.clone().unwrap();
+        assert!(a.tells_message() && m.title == "Copied: kuppo.devcriss.com" && m.buttons.len() == 1);
+        save(&a, "code");
     }
 
     #[test]

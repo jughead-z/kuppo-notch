@@ -23,7 +23,7 @@ A Mac-style notch for Windows, with a glass bar to match. The notch sits at the 
 - **Updates in one click.** Kuppo tells you when there is a new version.
 - **Now playing:** title, artist, cover, progress, and previous / play / next. Works with any app that shows up in Windows' own media controls, such as Spotify or YouTube in a browser.
 - **Color that follows the cover** of the current song.
-- **Mouse, headset and laptop battery** at a glance, found automatically, with a warning when one runs low.
+- **Mouse, headset and laptop battery** at a glance, found automatically, with a warning when one runs low. When your headset connects, the notch shows it with its battery.
 - **On the screen you want:** the main one, another one, or all of them.
 - **Clock and date.**
 - **One-minute clips:** saves the last minute of your main screen, even if you weren't "recording".
@@ -35,7 +35,8 @@ A Mac-style notch for Windows, with a glass bar to match. The notch sits at the 
 - **Answer right there.** When Claude Code asks something, or Claude Code or Codex wants to run a command, it appears in the notch with its buttons. Buttons in other apps' notifications can show up too, where the app allows it.
 - **Alt+Tab with live pictures** of your windows, if you want it.
 - **Search from anywhere:** `Alt+Space` finds your apps, files and folders, does sums and units, and searches the web. It also knows your browser's bookmarks and your clipboard list.
-- **Commands in the search:** type `timer 10`, `todo buy milk`, `note`, `focus`, `mute discord`, `mute mic`, `clip it`, `colour` or `lock`. A `?` lists them all.
+- **Commands in the search:** type `timer 10`, `todo buy milk`, `note`, `focus`, `mute discord`, `mute mic`, `clip it`, `copy text`, `colour` or `lock`. A `?` lists them all.
+- **Copy text from the screen:** press `Ctrl+Alt+T` and mark a picture, a video or anything else you can't select. The text in it is copied. Mark a QR code and you get what it says, with a button if it's a link.
 - **Clipboard list:** what you copied lately, one click away. It's off until you turn it on.
 - **Sound mixer:** a volume slider and mute button for each app, so you can turn the game down and keep your friends loud.
 - **Out of the way in games:** the notch hides in fullscreen games, and clips keep working. You can also keep it on top.
@@ -59,6 +60,7 @@ To remove it, first turn off **Answer Claude Code here** and **Answer Codex here
 | Click the notch, or `Ctrl+Alt+N` | open or close it. With **Notch and bar > Open when I point at it**, resting the pointer on it is enough |
 | `Ctrl+Alt+C` | save the last minute as a clip |
 | `Ctrl+Alt+M` | mute or unmute every microphone |
+| `Ctrl+Alt+T` | copy text or a QR code from the screen. `Esc` cancels |
 | `Ctrl+Alt+X` | open the clipboard list, once it is turned on |
 | The same keys with `Shift` | do the same, when another program already uses the ones above. The right-click menu shows which keys work |
 | `Alt+Space` | search your PC. Type, pick with the arrows, and press `Enter` to open or `Ctrl+Enter` to see where a file is. If another app already has these keys, it is `Ctrl+Alt+Space`; the right-click menu shows which |
@@ -136,6 +138,7 @@ Open the notch and pick a tab. Click the gear at the bottom right to choose what
 - **Cut clips are copies.** They wait in your temporary files until you paste or drop them, and are removed after two days. **Save** puts one next to your other clips.
 - **The microphone and camera light only reads Windows' own list** of which app uses them. It never listens or looks. Notch's own voice trigger isn't shown there, as it has its own switch.
 - **Bookmarks are only read when you open the search,** from Chrome, Edge, Brave, Vivaldi, Opera and Chromium, and stay on this PC.
+- **Text and QR codes are read on your PC,** by Windows' own text reader and a small built-in one for codes. The picture of your screen stays in memory only until you've marked something, and a link never opens by itself.
 - **The clipboard list lives in memory** and is gone when Notch closes, except for text you choose to keep. It skips what password managers mark as private.
 - **Widgets keep their data on your PC**, in `%APPDATA%\Notch`. Screen time is off until you turn it on, and stores app names and times only, for a week.
 - A small log (`%TEMP%\notch.log`) holds errors, the name of the microphone in use, matches or near misses for the voice phrase, and how loud each clip's sound was. Never other speech.
@@ -201,6 +204,7 @@ Run the tests with `cargo test`. The voice test only checks real recordings if `
 | `src/inuse.rs` | who uses the microphone or camera, and muting |
 | `src/copies.rs` | the clipboard list |
 | `src/battery.rs` | battery levels |
+| `src/reader.rs` | copying text and QR codes from the screen |
 | `src/detect.rs` | finding the mouse and headset |
 | `src/record.rs` | screen and Discord sound, saving clips |
 | `src/cut.rs`, `src/trim.rs` | cutting and shrinking clips, and the card for it |
@@ -227,6 +231,7 @@ This is being applied for. Until the project is accepted, releases are not signe
 - Memory use is about 120 MB with the bottom bar on and clips off. Clips need more, mostly for the recorded minute.
 - Search leaves out hidden files, the folders of Windows and of programs, and network and USB drives.
 - Muting every microphone also keeps "notch clip it" from being heard. `Ctrl+Alt+C` still works.
+- Text on the screen is read in the languages Windows has a text reader for on your PC. Very small letters can come out wrong.
 - Bookmarks from Firefox aren't found yet.
 - While search is on, `Alt+Space` no longer opens a window's own small menu.
 - The voice trigger is strict, so that talk and laughter don't save clips. It can miss you, especially with an accent, with noise, or in the middle of a sentence. If it keeps missing you, right-click the notch and pick **Voice trigger > Relaxed**, which clips by mistake more often.

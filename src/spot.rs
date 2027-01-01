@@ -567,6 +567,7 @@ fn words(o: &Order) -> (&'static str, String, &'static str) {
         Order::Clip => (icon(5), "Save the last minute as a clip".into(), "Save"),
         Order::Colour => (icon(6), "Pick a colour from the screen".into(), "Pick"),
         Order::Lock => (icon(7), "Lock this PC".into(), "Lock"),
+        Order::Read => (icon(8), "Copy text or a QR code from the screen".into(), "Mark"),
         Order::Begin(i) => (icon(*i), orders::ALL[*i].0.trim().into(), "Write"),
         Order::Paste(_) => ("\u{E8C8}", String::new(), "Paste"),
     }

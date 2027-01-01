@@ -10,6 +10,8 @@ license = "GPL-3.0-only"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 native-tls = "0.2"
+# Finds and reads QR codes.
+rqrr = { version = "0.12", default-features = false }
 hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
 
 # Only for the `implement` macro; same version `windows` uses.
@@ -18,7 +20,7 @@ windows-core = "0.101.0"
 [dependencies.windows]
 version = "0.101.0"
 features = [
-  "Foundation_Collections", "Foundation_Numerics", "Media_Control", "Storage_Streams",
+  "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Foundation_Numerics", "Media_Control", "Storage_Streams",
   "Win32_Foundation", "Win32_Security", "Win32_Globalization",
   "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11",
   "Win32_Graphics_DirectComposition", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dxgi_Common",

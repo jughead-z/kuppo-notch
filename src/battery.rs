@@ -41,6 +41,8 @@ impl Battery {
 
 const POLL: Duration = Duration::from_secs(60);
 const RETRY: Duration = Duration::from_secs(10);
+/// How often a headset that is off is asked, so that it shows soon after it is switched on.
+const KNOCK: Duration = Duration::from_secs(4);
 /// A sleeping mouse stops reporting; its last value stays believable for a while.
 const MOUSE_STALE: Duration = Duration::from_secs(600);
 
@@ -116,16 +118,17 @@ fn headset_session(r: &Reporter) -> Option<()> {
     let dev = open(0x03f0, &[0x06be, 0x02cc], 0x01c0)?;
     let (mut level, mut charging) = (None, false);
     let mut asked: Option<Instant> = None;
-    let mut answered = true;
+    // Questions in a row without a reply.
+    let mut missed = 0;
     let mut buf = [0u8; 64];
     loop {
-        if asked.is_none_or(|t| t.elapsed() >= POLL) {
-            // No reply to the previous question means the headset is off.
-            if !answered {
+        if asked.is_none_or(|t| t.elapsed() >= if missed > 0 { KNOCK } else { POLL }) {
+            // One reply may get lost; without a second one the headset is off.
+            if missed > 1 {
                 r.set(None);
                 level = None;
             }
-            answered = false;
+            missed += 1;
             for cmd in [0x48u8, 0x06] {
                 let mut p = [0u8; 64];
                 p[..6].copy_from_slice(&[0x0c, 0x02, 0x03, 0x01, 0x00, cmd]);
@@ -134,13 +137,13 @@ fn headset_session(r: &Reporter) -> Option<()> {
             }
             asked = Some(Instant::now());
         }
-        let n = dev.read_timeout(&mut buf, 5000).ok()?;
+        let n = dev.read_timeout(&mut buf, 2000).ok()?;
         if n < 7 {
             continue;
         }
         match (buf[0], buf[4], buf[5]) {
             (0x0c, _, 0x06) => {
-                answered = true;
+                missed = 0;
                 level = (buf[6] <= 100).then_some(buf[6]);
             }
             (0x0c, _, 0x48) => charging = matches!(buf[6], 1 | 2),

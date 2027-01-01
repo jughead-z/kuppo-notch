@@ -18,6 +18,8 @@ use windows::{
 };
 
 const POLL: Duration = Duration::from_secs(30);
+/// How often to look whether sound goes to a headset now, which costs next to nothing.
+const GLANCE: Duration = Duration::from_secs(3);
 
 pub fn spawn(headset: Slots, mouse: Slots) {
     let (h, m) = (headset.clone(), mouse.clone());
@@ -25,21 +27,32 @@ pub fn spawn(headset: Slots, mouse: Slots) {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
+        // Windows learns the battery a moment after the headset connects.
+        let (mut worn, mut looked, mut soon) = (false, None::<Instant>, 0);
         loop {
-            let nodes = nodes();
-            let (b, connected) = from_windows(&nodes);
-            headset.set(Source::Windows, b.0.map(Slot::Battery));
-            mouse.set(Source::Windows, b.1.map(Slot::Battery));
-            headset.set(Source::Presence, headset_is_output().unwrap_or(false).then_some(Slot::Connected));
-            mouse.set(Source::Presence, connected.then_some(Slot::Connected));
-            thread::sleep(POLL);
+            let now = headset_is_output().unwrap_or(false);
+            if std::mem::replace(&mut worn, now) != now {
+                headset.set(Source::Presence, now.then_some(Slot::Connected));
+                soon = 3;
+            }
+            if soon > 0 || looked.is_none_or(|t| t.elapsed() >= POLL) {
+                (looked, soon) = (Some(Instant::now()), (soon - 1).max(0));
+                let (b, connected) = from_windows(&nodes());
+                headset.set(Source::Windows, b.0.map(Slot::Battery));
+                mouse.set(Source::Windows, b.1.map(Slot::Battery));
+                mouse.set(Source::Presence, connected.then_some(Slot::Connected));
+            }
+            thread::sleep(GLANCE);
         }
     });
     thread::spawn(move || {
+        let mut before = (None, None);
         loop {
             let found = logitech();
-            h.set(Source::Logitech, found.0.map(Slot::Battery));
-            m.set(Source::Logitech, found.1.map(Slot::Battery));
+            // One answer may get lost; without a second one the device is off.
+            h.set(Source::Logitech, found.0.or(before.0).map(Slot::Battery));
+            m.set(Source::Logitech, found.1.or(before.1).map(Slot::Battery));
+            before = found;
             thread::sleep(POLL * 2);
         }
     });
