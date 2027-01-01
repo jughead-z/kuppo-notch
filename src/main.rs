@@ -507,6 +507,8 @@ struct App {
     copies_shortcut: &'static str,
     /// The keys that mute the microphones; empty when other programs have them all.
     mic_shortcut: &'static str,
+    /// Until when the usual keys may still come free, see `settle_keys`.
+    keys_settle: Option<Instant>,
     /// Who uses the microphone or the camera, whether that shows, and whether nothing hears the user.
     users: Vec<inuse::Use>,
     light: bool,
@@ -1093,6 +1095,27 @@ impl App {
             && copies::give(&what)
         {
             copies::press_paste(self.at.hit.0 as isize);
+        }
+    }
+    /// After an update the version before may still have the usual keys for a moment, so they are tried again for a while.
+    fn settle_keys(&mut self, now: Instant) {
+        let Some(until) = self.keys_settle else { return };
+        let w = self.base;
+        better_keys(w, 1, VK_N, &NOTCH_KEYS, &mut self.shortcut);
+        better_keys(w, 2, VK_C, &CLIP_KEYS, &mut self.clip_shortcut);
+        if self.watch.is_some() {
+            better_keys(w, 3, VK_X, &COPIES_KEYS, &mut self.copies_shortcut);
+        }
+        better_keys(w, 4, VK_M, &MIC_KEYS, &mut self.mic_shortcut);
+        self.panel.clip_keys = self.clip_shortcut;
+        if now < until {
+            return;
+        }
+        self.keys_settle = None;
+        // Otherwise the keys would seem to do nothing. Once is enough.
+        if self.mic_shortcut != MIC_KEYS[0] && !self.mic_shortcut.is_empty() && store::Store::trial().is_none() && system::setting("MicKeyNews") {
+            system::set_setting("MicKeyNews", false);
+            self.queue.push_back((format!("Mute the microphone with {}", self.mic_shortcut), Kind::Good));
         }
     }
     /// Starts or stops the clipboard list, and gives the renderer the pictures in it.
@@ -2693,6 +2716,19 @@ fn take_keys(window: HWND, id: i32, key: VIRTUAL_KEY, names: &Keys) -> &'static 
     }
     got
 }
+/// Changes to the usual keys if they came free. What works now is only given up for them.
+fn better_keys(window: HWND, id: i32, key: VIRTUAL_KEY, names: &Keys, now: &mut &'static str) {
+    const TRY: i32 = 100;
+    unsafe {
+        if *now == names[0] || RegisterHotKey(Some(window), TRY + id, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, key.0 as u32).is_err() {
+            return;
+        }
+        let _ = UnregisterHotKey(Some(window), TRY + id);
+        let _ = UnregisterHotKey(Some(window), id);
+    }
+    *now = take_keys(window, id, key, names);
+    record::log(&format!("{now} came free"));
+}
 
 fn new_app(windows: (HWND, HWND), tx: Tx, commands: mpsc::Sender<Command>, listen: Arc<AtomicBool>, (shortcut, clip_shortcut): (&'static str, &'static str), clips: bool) -> Result<App> {
     let mut panel = Panel::new(store::Store::path(), Some(tx.clone()));
@@ -2716,6 +2752,7 @@ fn new_app(windows: (HWND, HWND), tx: Tx, commands: mpsc::Sender<Command>, liste
         watch: None,
         copies_shortcut: "",
         mic_shortcut: "",
+        keys_settle: None,
         users: vec![],
         light: inuse::wanted(),
         mic_muted: false,
@@ -2806,13 +2843,7 @@ fn main() -> Result<()> {
         let (commands, command_rx) = mpsc::channel();
         let mut app = new_app((view, hit), Tx(tx.clone()), commands, listen, (shortcut, clip_shortcut), system::setting("Clips") && !trial)?;
         app.mic_shortcut = take_keys(view, 4, VK_M, &MIC_KEYS);
-        if app.mic_shortcut != MIC_KEYS[0] {
-            // Otherwise the keys would seem to do nothing. Once is enough.
-            if !trial && !app.mic_shortcut.is_empty() && system::setting("MicKeyNews") {
-                system::set_setting("MicKeyNews", false);
-                app.queue.push_back((format!("Mute the microphone with {}", app.mic_shortcut), Kind::Good));
-            }
-        }
+        app.keys_settle = Some(Instant::now() + Duration::from_secs(10));
         media::spawn(Tx(tx.clone()), command_rx);
         inuse::spawn(Tx(tx.clone()));
         std::thread::spawn(cut::tidy);
@@ -2869,6 +2900,8 @@ fn main() -> Result<()> {
                         quiet::end();
                     }
                     taskbar::end_guard();
+                    // The next one wants the same keys.
+                    (1..=4).for_each(|id| _ = UnregisterHotKey(Some(view), id));
                     // Only one Notch may run, and this one is as good as gone.
                     let _ = CloseHandle(single);
                     update::start_new();
@@ -2899,6 +2932,7 @@ fn main() -> Result<()> {
             if second.elapsed() >= Duration::from_secs(1) {
                 second = Instant::now();
                 app.check_game(false);
+                app.settle_keys(second);
                 app.check_wallpaper();
                 dirty |= app.on_each(App::check_cover);
                 dirty |= app.check_battery(battery::laptop());
@@ -3018,6 +3052,27 @@ mod tests {
         assert_eq!(first_free(&MIC_KEYS, |_| true), "Ctrl+Alt+M");
         assert_eq!(first_free(&MIC_KEYS, |more| more == MOD_SHIFT), "Ctrl+Alt+Shift+M");
         assert_eq!(first_free(&MIC_KEYS, |_| false), "");
+    }
+
+    #[test]
+    fn gets_its_keys_back_after_an_update() {
+        // No keyboard has F24, so nobody misses it meanwhile.
+        const KEYS: Keys = ["usual", "with Shift"];
+        let ((old, _a), (new, _b)) = (test_app(), test_app());
+        assert_eq!(take_keys(old.base, 50, VK_F24, &KEYS), "usual");
+        let mut now = take_keys(new.base, 50, VK_F24, &KEYS);
+        assert_eq!(now, "with Shift");
+        better_keys(new.base, 50, VK_F24, &KEYS, &mut now);
+        assert_eq!(now, "with Shift");
+        unsafe { UnregisterHotKey(Some(old.base), 50).unwrap() };
+        better_keys(new.base, 50, VK_F24, &KEYS, &mut now);
+        assert_eq!(now, "usual");
+        // Those with Shift were let go.
+        unsafe {
+            RegisterHotKey(Some(old.base), 50, MOD_CONTROL | MOD_ALT | MOD_SHIFT, VK_F24.0 as u32).unwrap();
+            let _ = UnregisterHotKey(Some(old.base), 50);
+            let _ = UnregisterHotKey(Some(new.base), 50);
+        }
     }
 
     #[test]
