@@ -1,6 +1,6 @@
 [package]
 name = "notch"
-version = "0.13.1"
+version = "0.13.2"
 edition = "2024"
 description = "A Mac-style notch for Windows: music controls, clock, headset and mouse battery, and one-minute clips"
 repository = "https://github.com/jughead-z/kuppo-notch"
