@@ -217,11 +217,13 @@ Run the tests with `cargo test`. The voice test only checks real recordings if `
 
 ## Code signing policy
 
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+Releases aren't signed with a certificate yet, which is why Windows may warn you about the file. You can still check that your download is the real one:
 
-This is being applied for. Until the project is accepted, releases are not signed.
+- **Compare its fingerprint:** run `Get-FileHash Notch.exe` in PowerShell. The result must match the SHA-256 on the [release page](https://github.com/jughead-z/kuppo-notch/releases/latest).
+- **Check where it was built:** with the [GitHub CLI](https://cli.github.com), run `gh attestation verify Notch.exe --repo jughead-z/kuppo-notch`. It confirms that [GitHub Actions](.github/workflows/release.yml) built the file from the source in this repository.
 
-- **What gets signed:** only `Notch.exe`, built by [GitHub Actions](.github/workflows/release.yml) from the source in this repository.
+Who is responsible for a release, and what Notch does with your data:
+
 - **Committer, reviewer and approver:** [jughead-z](https://github.com/jughead-z). Changes from anyone else are reviewed before they are merged, and each release is approved by hand.
 - **Privacy policy:** Notch collects no data about you. On its own it only asks GitHub for new versions, which you can turn off. Everything else that goes online does so after you turn it on or connect it. [Clips and privacy](#clips-and-privacy) lists what each part sends, and to whom.
 
