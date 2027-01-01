@@ -861,7 +861,7 @@ pub fn set_everything(on: bool) {
     crate::system::set_text_setting("Sound", if on { "everything" } else { "" });
 }
 
-fn is_discord(exe: &str) -> bool {
+pub fn is_discord(exe: &str) -> bool {
     ["discord.exe", "discordptb.exe", "discordcanary.exe"].contains(&exe.to_lowercase().as_str())
 }
 

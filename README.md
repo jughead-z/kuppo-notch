@@ -39,7 +39,8 @@ A Mac-style notch for Windows, with a glass bar to match. The notch sits at the 
 - **Copy text from the screen:** press `Ctrl+Alt+T` and mark a picture, a video or anything else you can't select. The text in it is copied. Mark a QR code and you get what it says, with a button if it's a link.
 - **Clipboard list:** what you copied lately, one click away. It's off until you turn it on.
 - **Sound mixer:** a volume slider and mute button for each app, so you can turn the game down and keep your friends loud.
-- **Out of the way in games:** the notch hides in fullscreen games, and clips keep working. You can also keep it on top.
+- **Out of the way in games:** in fullscreen games the notch shrinks to a small clock, or hides if you turn on **Notch and bar > Hide in fullscreen games**. Clips keep working either way.
+- **A card for your games:** hold the mouse wheel for half a second and a card opens over the game, with your music, the volume of the game and of Discord, a mute button and **Save clip**. No Alt+Tab needed.
 - **Out of the way in browsers:** it tucks itself away over your tabs, whichever browser you use.
 
 ## Download
@@ -62,10 +63,11 @@ To remove it, first turn off **Answer Claude Code here** and **Answer Codex here
 | `Ctrl+Alt+M` | mute or unmute every microphone |
 | `Ctrl+Alt+T` | copy text or a QR code from the screen. `Esc` cancels |
 | `Ctrl+Alt+X` | open the clipboard list, once it is turned on |
+| Hold the mouse wheel for half a second, in a fullscreen game | open the game card, or close it. To use a side button or a key such as `F9` instead, pick **Notch and bar > Choose its button**; one press is then enough |
 | The same keys with `Shift` | do the same, when another program already uses the ones above. The right-click menu shows which keys work |
 | `Alt+Space` | search your PC. Type, pick with the arrows, and press `Enter` to open or `Ctrl+Enter` to see where a file is. If another app already has these keys, it is `Ctrl+Alt+Space`; the right-click menu shows which |
 | Say **"notch clip it"** | save a clip, hands-free (at most once a minute). Say it on its own, not in the middle of a sentence |
-| Point at a message | keep it on screen; click the **X** to put it away |
+| Point at a message | keep it on screen (otherwise it goes after 4 seconds); click the **X** to put it away |
 | Click a button in a message | answer it. If you do nothing, you can still answer in the app itself |
 | Click **Copy 482913** in a message | copy the code to sign in with. It stays out of clipboard lists, Windows' own included |
 | Click **Join** in a message or reminder | open the video meeting (Google Meet, Zoom, Teams, Webex, Whereby or Jitsi) |
@@ -131,6 +133,7 @@ Open the notch and pick a tab. Click the gear at the bottom right to choose what
 - **Meetings:** links in messages and in events on this PC are found on your PC. If you use a private calendar link, **Messages > Offer to join meetings from my private calendar** looks at that calendar every 15 minutes, also while the notch is closed. It's off until you turn it on.
 - **Lyrics** come from [lrclib.net](https://lrclib.net). While they are on, each song's title, artist and length are sent there, and nothing else.
 - **AI agents:** Notch reads the chat files these apps keep on your PC to see how each chat stands. Nothing is copied or sent.
+- **The button for the game card:** Notch looks only at the one you chose, and only during fullscreen games. Your game gets the press too. While you choose a button, Notch looks only at those you can pick, never at letters. Nothing is put into the game. The card can't show over a game that takes the whole screen for itself (exclusive fullscreen); choose borderless there. Turn it off under **Notch and bar**.
 - **Typing:** Kuppo only notices that something was pressed, never which keys. That is also why scrolling can set him off. Turn it off under **Notch and bar**.
 - **The shelf** remembers where your files are, not the files themselves. Links and text on it are saved on your PC until you take them off.
 - **Desktop icons:** with the new bar on, Notch remembers where your icons are, on this PC only, because Windows moves them when its own taskbar goes and comes back.

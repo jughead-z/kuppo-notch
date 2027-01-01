@@ -28,6 +28,7 @@ mod offers;
 mod online;
 mod orders;
 mod panel;
+mod play;
 mod quick;
 mod quiet;
 mod reader;
@@ -118,6 +119,12 @@ pub enum Event {
     Agents(Vec<agents::Agent>),
     /// This question of an agent is over.
     Answered(u64),
+    /// The button for the card in games went down or up.
+    GameButton(bool),
+    /// The button the user pressed to be that one; nothing when none was.
+    PickedButton(Option<u16>),
+    /// How loud the game and Discord are, for the card with this number.
+    GameSound(u32, play::Rows),
 }
 
 /// Sends events from worker threads and wakes the UI loop.
@@ -300,6 +307,8 @@ const WORDS: f32 = 108.;
 const PRESS: f32 = 30.;
 /// Size and corners while something is held over the notch.
 const LANDING: (f32, f32, f32) = (312., 78., 26.);
+/// How long a message shows. Pointing at it keeps it longer.
+const SHOWS: Duration = Duration::from_secs(4);
 const MESSAGE_ICON: &str = "message";
 /// What a reminder "opens": the notch's own page.
 const REMINDER: &str = "notch:calendar";
@@ -345,6 +354,8 @@ struct Place {
     f_big: f32,
 
     open: bool,
+    /// The card for games shows.
+    card: bool,
     game: bool,
     /// The app in front has something under the notch, such as browser tabs.
     covered: bool,
@@ -373,6 +384,7 @@ struct Place {
     f_light: f32,
     /// A clip is being cut.
     f_trim: f32,
+    f_card: f32,
     /// Where Kuppo is: from the left, size, how visible.
     spot: (f32, f32, f32),
 }
@@ -394,6 +406,7 @@ impl Place {
             f_name: 0.,
             f_big: 0.,
             open: false,
+            card: false,
             game: system::fullscreen_on(area),
             covered: false,
             under: Default::default(),
@@ -416,6 +429,7 @@ impl Place {
             f_seek: 0.,
             f_light: 0.,
             f_trim: 0.,
+            f_card: 0.,
             spot: (18., 0.9, 0.),
         })
     }
@@ -547,6 +561,13 @@ struct App {
     saved: Option<Instant>,
     /// The user wants nothing on screen during games.
     hides: bool,
+    /// The card for games, whether the user wants it, and the button that opens it.
+    card: play::Card,
+    has_card: bool,
+    button: u16,
+    /// Since when that button is held, and where the pointer was.
+    hold: Option<(Instant, POINT)>,
+    ring: play::Ring,
     track: Option<Track>,
     cover: Option<Cover>,
     laptop: Option<Battery>,
@@ -619,14 +640,103 @@ impl App {
         }
         self.input(i);
         // Whatever else happens is about the open one.
-        self.turn_to(|at| at.open);
+        self.turn_to(|at| at.open || at.card);
     }
     /// Something covers a whole screen that has a notch.
     fn in_game(&self) -> bool {
         self.places().any(|p| p.game)
     }
     fn all_hidden(&self) -> bool {
-        self.hides && !self.at.open && self.places().all(|p| p.game)
+        self.hides && !self.at.open && !self.carded() && self.places().all(|p| p.game)
+    }
+
+    /// The card for games shows somewhere.
+    fn carded(&self) -> bool {
+        self.places().any(|p| p.card)
+    }
+    /// Listens for the button only while there is a game to open the card over.
+    fn watch_button(&self) {
+        play::watch(&self.tx, (self.has_card && self.in_game()).then_some(self.button));
+    }
+    /// The button went down or up. The wheel has to be held for a while, anything else works at once.
+    fn game_button(&mut self, down: bool) {
+        self.hold = None;
+        self.ring.hide();
+        if !down || !self.has_card || !self.in_game() {
+            return;
+        }
+        if play::holds(self.button) {
+            self.hold = Some((Instant::now(), taskbar::pointer().0));
+        } else {
+            self.turn_card();
+        }
+    }
+    /// Counts how long the wheel is held. Moving along with it is something the game does, such as turning its camera.
+    fn step_hold(&mut self, pointer: POINT, now: Instant) {
+        let Some((since, from)) = self.hold else { return };
+        let held = now - since;
+        let far = (pointer.x - from.x).abs().max((pointer.y - from.y).abs()) as f32 > 24. * self.at.scale;
+        if far || held >= play::HOLD {
+            self.hold = None;
+            self.ring.hide();
+            if !far {
+                self.turn_card();
+            }
+        } else {
+            self.ring.show(pointer, held, self.at.scale, self.accent);
+        }
+    }
+    /// Opens the card over the game, or closes it.
+    fn turn_card(&mut self) {
+        if self.carded() {
+            return self.close_card();
+        }
+        self.set_open(false);
+        self.turn_to(|at| at.game);
+        self.drop_alert();
+        self.kuppo.poke();
+        self.card = play::Card::open(&self.tx);
+        (self.at.card, self.at.hover) = (true, None);
+        // The game may have put itself above the notch.
+        self.check_game(true);
+    }
+    fn close_card(&mut self) {
+        if !self.carded() {
+            return;
+        }
+        if self.card.grab.is_some() {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
+        self.card = Default::default();
+        each(&mut self.at, &mut self.others).filter(|p| p.card).for_each(|p| (p.card, p.hover) = (false, None));
+    }
+    fn press_card(&mut self, p: (f32, f32)) {
+        match self.card.at(p) {
+            Some(play::Part::Song(i)) if self.track.is_some() => self.press_song(i),
+            Some(play::Part::Mute(row)) => self.card.mute(row),
+            Some(play::Part::Slide(row)) => {
+                self.card.grab = Some(row);
+                self.card.slide(row, p.0);
+                unsafe { SetCapture(self.at.hit) };
+            }
+            Some(play::Part::Mic) => inuse::mute_soon(self.tx.clone(), Some(!self.mic_muted)),
+            Some(play::Part::Clip) if self.recorder.on() => {
+                self.card.clip(play::Clip::Saving);
+                self.recorder.save();
+            }
+            _ => {}
+        }
+    }
+    fn press_song(&mut self, b: usize) {
+        let _ = self.commands.send(BUTTONS[b].1);
+        self.pressed = (b, 1.);
+        // Flip the icon right away; the player confirms within half a second.
+        if b == 1 && let Some(t) = &mut self.track {
+            (t.position, t.at) = (t.now(), Instant::now());
+            t.playing = !t.playing;
+        }
     }
 
     fn playing(&self) -> bool {
@@ -828,10 +938,10 @@ impl App {
         !due.is_empty()
     }
     fn lands(&self) -> bool {
-        self.at.landing && !self.at.open && !self.at.game
+        self.at.landing && !self.at.open && !self.at.game && !self.at.card
     }
     fn tells_message(&self) -> bool {
-        !self.at.open && !self.lands() && self.alert.as_ref().is_some_and(|a| a.kind == Kind::Message)
+        !self.at.open && !self.at.card && !self.lands() && self.alert.as_ref().is_some_and(|a| a.kind == Kind::Message)
     }
     /// Shows a message, or puts a newer one from the same app in its place.
     fn show_message(&mut self, mut m: messages::Message, since: Instant) {
@@ -848,7 +958,8 @@ impl App {
             ask::too_long(&m.app, &mut m.text, &mut m.buttons);
         }
         self.asks = (!m.buttons.is_empty()).then(|| self.lay_buttons(&m));
-        let time = if m.ask != 0 { ask::PATIENCE } else { Duration::from_secs(if m.open == REMINDER && self.asks.is_some() { 60 } else if self.asks.is_some() { 14 } else { 6 }) };
+        // A question waits for its answer, and a meeting for whoever wants to join.
+        let time = if m.ask != 0 { ask::PATIENCE } else if m.open == REMINDER && self.asks.is_some() { Duration::from_secs(60) } else { SHOWS };
         self.message = Some(m);
         self.alert = Some(Alert { text: String::new(), kind: Kind::Message, since, until: Instant::now() + time });
     }
@@ -883,7 +994,7 @@ impl App {
 
     /// Out of sight for a game; clips, their shortcut and their sound go on.
     fn hidden(&self) -> bool {
-        self.at.game && self.hides && !self.at.open
+        self.at.game && self.hides && !self.at.open && !self.at.card
     }
     /// Drawn back to a thin line, so that what is under the notch can be seen and clicked.
     fn tucked(&self) -> bool {
@@ -969,6 +1080,9 @@ impl App {
 
     /// Resting width, height and corner radius for the current state.
     fn target(&self) -> (f32, f32, f32) {
+        if self.at.card {
+            return play::SIZE_OF;
+        }
         if self.hidden() {
             return (58., 0., 8.);
         }
@@ -1010,6 +1124,9 @@ impl App {
         let old = (self.at.spot.0, self.at.spot.1, 0.);
         if !self.has_kuppo || self.tucked() || self.hidden() {
             return old;
+        }
+        if self.at.card {
+            return (42., 1.5, 1.);
         }
         if self.at.open {
             return if self.track.is_some() || self.trim.is_some() { old } else { (40., 1.55, 1.) };
@@ -1258,6 +1375,9 @@ impl App {
         if self.at.open == open {
             return;
         }
+        if open {
+            self.close_card();
+        }
         // Only one is open at a time.
         if open && let Some(i) = self.others.iter().position(|p| p.open) {
             std::mem::swap(&mut self.at, &mut self.others[i]);
@@ -1290,7 +1410,7 @@ impl App {
     fn place_hit(&mut self, used: bool) {
         let (w, h, _) = self.target();
         let s = self.at.scale;
-        let show = if self.panel.picking { used } else { self.at.open || !(self.at.game || self.tucked()) };
+        let show = if self.panel.picking { used } else { self.at.open || self.at.card || !(self.at.game || self.tucked()) };
         let r = if self.panel.picking && used {
             // Everything becomes clickable for one click.
             unsafe {
@@ -1341,6 +1461,26 @@ impl App {
                 self.set_open(true);
             }
             Input::Menu if self.panel.picking => self.panel.picked(None),
+            Input::Click(x, y) if self.at.card => self.press_card(self.local(x, y)),
+            Input::Move(x, _) if self.at.card && self.card.grab.is_some() => {
+                let x = self.local(x, 0).0;
+                if let Some(row) = self.card.grab {
+                    self.card.slide(row, x);
+                }
+            }
+            Input::Release if self.card.grab.is_some() => {
+                self.card.grab = None;
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+            }
+            Input::Wheel(by) if self.at.card => {
+                if let Some(play::Part::Slide(row) | play::Part::Mute(row)) = self.at.hover.and_then(|p| self.card.at(p)) {
+                    self.card.nudge(row, by * 0.05);
+                }
+            }
+            // A menu would take the keyboard away from the game.
+            Input::Menu if self.at.card => {}
             // Meant for the closed notch, which opened by itself a moment earlier.
             Input::Click(..) if self.at.rest.opened.is_some_and(|t| t.elapsed() < Duration::from_millis(350)) => {}
             Input::Click(x, y) if self.tells_message() => {
@@ -1425,13 +1565,7 @@ impl App {
                     self.seek = Some(s);
                     unsafe { SetCapture(self.at.hit) };
                 } else if let Some(b) = self.button_at(self.local(x, y)) {
-                    let _ = self.commands.send(BUTTONS[b].1);
-                    self.pressed = (b, 1.);
-                    // Flip the icon right away; the player confirms within half a second.
-                    if b == 1 && let Some(t) = &mut self.track {
-                        (t.position, t.at) = (t.now(), Instant::now());
-                        t.playing = !t.playing;
-                    }
+                    self.press_song(b);
                 } else {
                     let p = self.local(x, y);
                     self.panel.click((p.0 + (SURFACE.0 - self.target().0) / 2., p.1));
@@ -1659,6 +1793,9 @@ impl App {
             note("He only notices that you type, never what"),
             item(16, "\u{E7FC}", "Hide in fullscreen games").switch(self.hides),
             note("Clips keep working while it is hidden"),
+            item(38, "\u{E90F}", "Open a card over fullscreen games").switch(self.has_card),
+            item(39, "\u{E962}", "Choose its button").hint(&play::how(self.button)).grey(!self.has_card),
+            note("Music, volumes, mute and clips. The same button closes it"),
             line(),
             item(14, "\u{E75B}", "New bar instead of Windows' one").switch(bar::wanted()),
             item(20, "\u{E8A9}", "New Alt+Tab instead of Windows' one").switch(switch::wanted()),
@@ -1802,6 +1939,20 @@ impl App {
                 self.hides = !self.hides;
                 system::set_setting("ShowInGames", !self.hides);
             }
+            38 => {
+                self.has_card = !self.has_card;
+                system::set_setting("GameCard", self.has_card);
+                if !self.has_card {
+                    self.close_card();
+                }
+                self.watch_button();
+            }
+            39 => {
+                self.set_open(false);
+                self.alert = Some(Alert { text: "Press the button you want".into(), kind: Kind::Good, since: Instant::now(), until: Instant::now() + play::ASKS });
+                play::ask(self.tx.clone());
+                return false;
+            }
             17 => {
                 let on = !messages::ON.load(Ordering::Relaxed);
                 system::set_setting("Messages", on);
@@ -1905,6 +2056,10 @@ impl App {
                 }
             }
         }
+        if self.places().any(|p| p.card && !p.game) {
+            self.close_card();
+        }
+        self.watch_button();
     }
 
     /// Puts a notch on every screen that should have one, and makes all surfaces anew.
@@ -1918,6 +2073,7 @@ impl App {
             self.set_open(false);
             self.turn_to(|p| p.view == base);
         }
+        self.close_card();
         // Its pictures go with the old surface.
         if self.trim.is_some() {
             self.set_open(false);
@@ -2021,6 +2177,9 @@ impl App {
                         self.flash = 1.;
                     }
                     self.messages.push_front(m);
+                    if self.carded() {
+                        return self.card.clip(play::Clip::Saved);
+                    }
                     // Hidden in a game, the sound is enough.
                     if shows || self.all_hidden() {
                         return;
@@ -2028,6 +2187,9 @@ impl App {
                     self.drop_alert();
                     self.queue.push_front((text, Kind::Good));
                     return;
+                }
+                if self.carded() {
+                    return self.card.clip(play::Clip::Failed);
                 }
                 self.drop_alert();
                 self.queue.push_front(("Couldn't save the clip".into(), Kind::Warning));
@@ -2037,10 +2199,25 @@ impl App {
                     t.told(told, &mut |name, p| each(&mut self.at, &mut self.others).for_each(|place| place.r.add_picture(name, &p.px, p.size)));
                 }
             }
+            Event::GameButton(down) => self.game_button(down),
+            Event::GameSound(id, rows) => self.card.hear(id, rows),
+            Event::PickedButton(key) => {
+                self.alert = None;
+                if let Some(key) = key {
+                    play::set_button(key);
+                    self.button = key;
+                    self.queue.push_front((format!("{} in a game", play::how(key)), Kind::Good));
+                }
+                self.watch_button();
+            }
             Event::InUse(all, muted) => (self.users, self.mic_muted) = (all, muted),
             Event::MicMuted(now) => {
                 self.mic_muted = now.unwrap_or(self.mic_muted);
-                if self.all_hidden() {
+                if self.carded() {
+                    if now.is_none() {
+                        self.card.deaf();
+                    }
+                } else if self.all_hidden() {
                     messages::ping();
                 } else if self.at.open && now.is_some() {
                     // The open notch says so itself.
@@ -2203,9 +2380,9 @@ impl App {
         if self.alert.as_ref().is_some_and(|a| Instant::now() >= a.until) {
             self.alert = None;
         }
-        if self.alert.is_none() && !self.places().any(|p| p.landing) && !self.at.open && !self.all_hidden() && let Some((text, kind)) = self.queue.pop_front() {
+        if self.alert.is_none() && !self.places().any(|p| p.landing) && !self.at.open && !self.carded() && !self.all_hidden() && let Some((text, kind)) = self.queue.pop_front() {
             let time = Duration::from_millis(match kind {
-                Kind::Warning => 5000,
+                Kind::Warning => 4000,
                 Kind::Headset => 3800,
                 _ => 2800,
             });
@@ -2227,7 +2404,7 @@ impl App {
         if self.volume.is_some_and(|v| Instant::now() >= v.2) {
             self.volume = None;
         }
-        let cutting = self.step_trim();
+        let cutting = self.step_trim() | self.card.step();
         let line = self.sung().map(|s| s.2);
         self.line = if line == self.line.0 { (line, (self.line.1 + dt).min(1.)) } else { (line, 0.) };
         self.kuppo.sings = if line.is_some() { self.wave.iter().sum::<f32>() / self.wave.len() as f32 } else { 0. };
@@ -2275,7 +2452,7 @@ impl App {
 
         let (w, h, rad) = self.target();
         // Opening bounces a little; closing settles without overshoot.
-        let (k, c) = if self.at.open { (260., 23.) } else { (320., 33.) };
+        let (k, c) = if self.at.open || self.at.card { (260., 23.) } else { (320., 33.) };
         let mut moving = self.at.w.step(w, k, c, dt);
         moving |= self.at.h.step(h, k, c, dt);
         moving |= self.at.rad.step(rad, k, c, dt);
@@ -2290,7 +2467,7 @@ impl App {
         let loud = on(self.tells_volume());
         let seeking = self.at.open && (self.seek.is_some() || self.at.hover.is_some_and(|p| self.progress_at(p).is_some()));
         let badge = self.badge().is_some();
-        let light = on(self.tells_use() && !self.at.open && !self.at.landing && self.alert.is_none() && !self.tells_volume() && !self.tucked());
+        let light = on(self.tells_use() && !self.at.open && !self.at.card && !self.at.landing && self.alert.is_none() && !self.tells_volume() && !self.tucked());
         let trims = on(self.trim.is_some());
         let spot = self.kuppo_spot();
         let (sings, named) = (self.line.0.is_some(), self.song_name().is_some());
@@ -2315,6 +2492,7 @@ impl App {
         moving |= ease(&mut at.f_volume, loud, 14., dt);
         moving |= ease(&mut at.f_light, light, 14., dt);
         moving |= ease(&mut at.f_trim, trims, 16., dt);
+        moving |= ease(&mut at.f_card, on(at.card), if at.card { 11. } else { 20. }, dt);
         moving |= ease(&mut at.f_seek, on(seeking), 16., dt);
         moving |= ease(&mut at.spot.2, spot.2, 14., dt);
         if at.spot.2 < 0.02 {
@@ -2343,11 +2521,12 @@ impl App {
         r.begin();
         // Greyish covers would only add haze, so just vivid ones tint the edge.
         let tint = 0.5 * ((vividness(self.accent) - 0.25) / 0.3).clamp(0., 1.);
-        let shadow = (self.at.f_open * 0.6).max(self.flash * 0.5);
-        let (edge, strength) = if self.flash > 0.02 { (GREEN, self.flash) } else { (self.accent, self.at.f_open * tint) };
+        let wide = self.at.f_open.max(self.at.f_card);
+        let shadow = (wide * 0.6).max(self.flash * 0.5);
+        let (edge, strength) = if self.flash > 0.02 { (GREEN, self.flash) } else { (self.accent, wide * tint) };
         // The light wanders slowly while music plays.
         let t = if self.playing() { self.start.elapsed().as_secs_f32() } else { 0. };
-        let light = (self.accent, self.at.f_open * (0.92 + 0.08 * (t * 1.7).sin()), x + 80. + 60. * (t * 0.45).sin());
+        let light = (self.accent, wide * (0.92 + 0.08 * (t * 1.7).sin()), x + 80. + 60. * (t * 0.45).sin());
         // Drawn back, only a thin line in the song's colour is left.
         if self.at.f_tuck > 0.02 {
             let line = Rect::new((SURFACE.0 - 74.) / 2., 0., 74., 3.);
@@ -2362,7 +2541,7 @@ impl App {
         let full = ((self.at.f_open - 0.35) / 0.65).clamp(0., 1.);
         let open = full * (1. - self.at.f_trim);
         let landing = self.at.f_land * (1. - self.at.f_open);
-        let closed = (1. - self.at.f_open * 3.).clamp(0., 1.) * (1. - self.at.f_land) * (1. - self.at.f_tuck) * (h / 16.).clamp(0., 1.);
+        let closed = (1. - wide * 3.).clamp(0., 1.) * (1. - self.at.f_land) * (1. - self.at.f_tuck) * (h / 16.).clamp(0., 1.);
 
         // Collapsed layer.
         let plain = closed * (1. - self.at.f_words) * (1. - self.at.f_name) * (1. - self.at.f_song) * (1. - self.at.f_warn) * (1. - self.at.f_volume) * (1. - self.at.f_message);
@@ -2479,7 +2658,15 @@ impl App {
         if let Some(t) = &self.trim {
             t.draw(r, x, self.at.hover, self.accent, full * self.at.f_trim);
         }
-        let middle = lerp(h / 2. + 1.5, 41., self.at.f_open);
+        let carded = ((self.at.f_card - 0.35) / 0.65).clamp(0., 1.);
+        if carded > 0. {
+            let shows = play::Shows { track: self.track.as_ref(), muted: self.mic_muted, clips: self.recorder.on(), kuppo: self.has_kuppo, hover: self.at.hover.filter(|_| self.at.card), accent: self.accent, pressed: self.pressed };
+            if !self.has_kuppo && self.track.is_some() {
+                r.cover(Rect::new(x + 20., 18., 44., 44.), 11., carded);
+            }
+            self.card.draw(r, x, &shows, carded);
+        }
+        let middle = lerp(h / 2. + 1.5, 41., wide);
         self.kuppo.draw(r, (x + self.at.spot.0, middle), self.at.spot.1, self.accent, self.at.spot.2 * (h / 26.).clamp(0., 1.));
         r.unclip();
         Ok(())
@@ -2896,6 +3083,11 @@ fn new_app(windows: (HWND, HWND), tx: Tx, commands: mpsc::Sender<Command>, liste
         level: Default::default(),
         wave: [0.; sound::BARS],
         hides: !system::setting("ShowInGames"),
+        card: Default::default(),
+        has_card: system::setting("GameCard"),
+        button: play::button(),
+        hold: None,
+        ring: Default::default(),
         flash: 0.,
         pop: 0.,
         pressed: (0, 0.),
@@ -3070,6 +3262,7 @@ fn main() -> Result<()> {
             dirty |= app.on_each(App::watch_rest);
             let dt = frame.elapsed().as_secs_f32().min(1. / 30.);
             frame = Instant::now();
+            app.step_hold(taskbar::pointer().0, frame);
             let moving = app.step(dt);
             // Music bars or progress are on screen.
             let live = app.playing() && app.on_each(|a| a.at.open || !(a.at.game || a.tucked()));
@@ -3090,7 +3283,7 @@ fn main() -> Result<()> {
             dirty = false;
             // Drawing may have set something new in motion.
             if !moving && !app.panel.moving() {
-                MsgWaitForMultipleObjects(None, false, if live { 28 } else if app.rests() { 50 } else if app.places().any(|p| p.covered && !p.game) || app.volume.is_some() { 100 } else if may_type { 200 } else { 1000 }, QS_ALLINPUT);
+                MsgWaitForMultipleObjects(None, false, if app.hold.is_some() { 12 } else if live { 28 } else if app.card.says() { 200 } else if app.rests() { 50 } else if app.places().any(|p| p.covered && !p.game) || app.volume.is_some() { 100 } else if may_type { 200 } else { 1000 }, QS_ALLINPUT);
             }
         }
     }
@@ -3125,6 +3318,11 @@ mod tests {
     /// Pictures for the README are drawn larger with `NOTCH_SHARP=2`.
     fn sharp() -> f32 {
         std::env::var("NOTCH_SHARP").ok().and_then(|s| s.parse().ok()).unwrap_or(1.)
+    }
+    impl App {
+        fn hit_shows(&self) -> bool {
+            self.at.hit_rect != RECT::default()
+        }
     }
     fn test_app() -> (App, mpsc::Receiver<Command>) {
         system::use_com();
@@ -3455,6 +3653,74 @@ mod tests {
     }
 
     /// Two notches, on made-up screens that lie side by side on whatever screen this runs on.
+    #[test]
+    fn a_card_over_games() {
+        let (mut a, told) = test_app();
+        // Made-up ones instead of what plays on this PC, so nothing here changes Windows' volume.
+        let fake = |a: &mut App, both| {
+            let (card, told) = play::tests::card(both);
+            a.card = card;
+            told
+        };
+        (a.has_card, a.hides, a.has_kuppo, a.button) = (true, true, true, 4);
+        a.track = Some(song(70.));
+        a.game_button(true);
+        assert!(a.hold.is_none() && !a.carded(), "only over a game");
+        a.at.game = true;
+        settle(&mut a);
+        assert!(a.hidden() && a.at.h.x == 0.);
+        // A click of the wheel is for the game, and so is moving with it held.
+        let (p, t) = (POINT { x: 300, y: 300 }, Instant::now());
+        let held = |a: &mut App, to: POINT, ms| {
+            a.hold = Some((t, p));
+            a.step_hold(to, t + Duration::from_millis(ms));
+        };
+        a.game_button(true);
+        assert!(a.hold.is_some());
+        a.game_button(false);
+        assert!(a.hold.is_none() && !a.carded());
+        held(&mut a, POINT { x: 340, y: 300 }, 600);
+        assert!(a.hold.is_none() && !a.carded());
+        held(&mut a, p, 100);
+        assert!(a.hold.is_some() && !a.carded());
+        (a.at.card, a.hold) = (true, None);
+        let sliders = fake(&mut a, true);
+        settle(&mut a);
+        assert!(!a.at.open && (a.at.w.x, a.at.h.x) == (400., 216.) && a.at.spot.2 > 0.9 && a.hit_shows());
+        save(&a, "game-card");
+        a.input(Input::Click(317, 39));
+        assert!(matches!(told.try_recv(), Ok(Command::Toggle)) && a.track.as_ref().is_some_and(|t| !t.playing));
+        // Pulls the game down and lets go outside.
+        a.input(Input::Click(220, 90));
+        a.input(Input::Move(174, 300));
+        a.input(Input::Release);
+        assert!((a.card.rows[play::GAME].as_ref().unwrap().volume - 0.248).abs() < 0.01 && a.card.grab.is_none());
+        assert!(sliders.try_iter().count() == 2);
+        a.input(Input::Move(230, 126));
+        a.input(Input::Wheel(-2.));
+        assert!((a.card.rows[play::DISCORD].as_ref().unwrap().volume - 0.7).abs() < 0.01);
+        // News doesn't take its place, and a clip is told on its button.
+        a.queue.push_back(("Hello".into(), Kind::Warning));
+        a.mic_muted = true;
+        a.card.clip(play::Clip::Saved);
+        settle(&mut a);
+        assert!(a.alert.is_none() && a.at.h.x == 216.);
+        save(&a, "game-card-used");
+        a.queue.clear();
+        (a.mic_muted, a.has_kuppo, a.track) = (false, false, None);
+        a.at.hover = None;
+        let _sliders = fake(&mut a, false);
+        settle(&mut a);
+        save(&a, "game-card-empty");
+        a.turn_card();
+        settle(&mut a);
+        assert!(!a.carded() && a.at.h.x == 0. && !a.hit_shows());
+        // Opening the notch itself takes its place.
+        a.at.card = true;
+        a.set_open(true);
+        assert!(!a.carded() && a.at.open);
+    }
+
     #[test]
     fn a_notch_on_every_screen() {
         let (mut a, _told) = test_app();
@@ -3817,6 +4083,9 @@ mod tests {
         let m = |app: &str, title: &str, text: &str| messages::Message { app: app.into(), title: title.into(), text: text.into(), icon: (app == "Chat").then(|| px.clone()), open: String::new(), count: 1, ..Default::default() };
         settle(&mut a);
         a.event(Event::Message(m("Chat", "Sam", "Are you coming tonight? We start at nine")));
+        a.step(1. / 60.);
+        let left = a.alert.as_ref().unwrap().until - Instant::now();
+        assert!(left <= SHOWS && left > SHOWS - Duration::from_secs(1));
         settle(&mut a);
         assert!(a.at.w.x == MESSAGE.0 && a.at.h.x == MESSAGE.1 && a.at.f_message > 0.99);
         save(&a, "message");
