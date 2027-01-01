@@ -206,6 +206,10 @@ fn which(on: bool, all: &[(String, bool)], ours: &[String]) -> Vec<usize> {
 /// Mutes or unmutes them all, `None` for the other way round. Whether they are muted now; nothing when
 /// there is no microphone or Windows refuses.
 pub fn mute(on: Option<bool>) -> Option<bool> {
+    // A copy that is only being tried out must not touch the real microphones.
+    if crate::store::Store::trial().is_some() {
+        return None;
+    }
     let all = mics().ok().filter(|m| !m.is_empty())?;
     let now: Vec<(String, bool)> = all.iter().map(|m| (m.0.clone(), silent(&m.1))).collect();
     let on = on.unwrap_or(!now.iter().all(|m| m.1));
