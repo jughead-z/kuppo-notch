@@ -194,8 +194,40 @@ const GREEN: Rgb = [0.35, 0.87, 0.47];
 const ORANGE: Rgb = [1.0, 0.62, 0.2];
 const NEUTRAL: Rgb = [0.55, 0.62, 0.78];
 /// The song's progress: left end, middle and length.
-const PROGRESS: (f32, f32, f32) = (70., 97., 240.);
-const CONTROLS_Y: f32 = 131.;
+const PROGRESS: (f32, f32) = (70., 240.);
+/// Where the parts of the open player are. It is bigger when no widgets need the room.
+struct Player {
+    /// Its height: what comes next starts here.
+    top: f32,
+    /// The cover's side and its distance from the top.
+    cover: (f32, f32),
+    /// Middle of the title and of the artist, and how much bigger they are than usual.
+    title: (f32, f32),
+    artist: (f32, f32),
+    progress: f32,
+    controls: f32,
+    /// How much bigger the buttons are.
+    buttons: f32,
+}
+impl Player {
+    /// From 0, the usual one, to 1, the big one.
+    fn sized(big: f32) -> Self {
+        let at = |small, large| lerp(small, large, big);
+        Self {
+            top: at(PLAYER_TOP, 254.),
+            cover: (at(56., 124.), at(18., 20.)),
+            title: (at(33., 67.), at(1., 1.3)),
+            artist: (at(56., 96.), at(1., 1.15)),
+            progress: at(97., 169.),
+            controls: at(131., 214.),
+            buttons: at(1., 1.35),
+        }
+    }
+    /// The middle of a button; further apart when they are bigger.
+    fn button(&self, i: usize) -> (f32, f32) {
+        (190. + (BUTTONS[i].0 - 190.) * self.buttons, self.controls)
+    }
+}
 const BUTTONS: [(f32, Command); 3] =
     [(134., Command::Previous), (190., Command::Toggle), (246., Command::Next)];
 
@@ -296,6 +328,10 @@ struct Place {
     f_land: f32,
     /// How much the words of the song show.
     f_words: f32,
+    /// How much the song's name shows.
+    f_name: f32,
+    /// How big the open player is, from the usual to the big one.
+    f_big: f32,
 
     open: bool,
     game: bool,
@@ -344,6 +380,8 @@ impl Place {
             landing: false,
             f_land: 0.,
             f_words: 0.,
+            f_name: 0.,
+            f_big: 0.,
             open: false,
             game: system::fullscreen_on(area),
             covered: false,
@@ -591,6 +629,18 @@ impl App {
         let t = self.track.as_ref().filter(|t| t.playing)?;
         self.panel.lyrics.now(t.now()).filter(|l| !l.1.text.is_empty()).map(|(i, l, part)| (&l.text[..], part, i))
     }
+    /// The name of the song that plays, unless its words show: those say enough.
+    fn song_name(&self) -> Option<&str> {
+        let t = self.track.as_ref().filter(|t| t.playing && !self.at.game)?;
+        let silent = match self.panel.lyrics.found {
+            lyrics::Song::Words(_) => false,
+            // Some players never tell how long the song is, and then nobody can be asked.
+            lyrics::Song::Looking => t.length < 1.,
+            lyrics::Song::Off | lyrics::Song::Nothing => true,
+        };
+        // A running timer or download has the place for itself.
+        (silent && self.badge().is_none()).then_some(&t.title)
+    }
     /// How wide the notch must be for them. Very long lines move past instead.
     fn sung_room(&self, words: &str) -> f32 {
         (self.at.r.width(words, Font::Time) + 2.).clamp(70., 270.)
@@ -724,11 +774,11 @@ impl App {
     /// Where on the song's progress this is, in seconds.
     fn progress_at(&self, (x, y): (f32, f32)) -> Option<f64> {
         let t = self.track.as_ref().filter(|t| self.at.open && t.seeks)?;
-        let on = (y - PROGRESS.1).abs() <= 9. && (PROGRESS.0 - 6. ..=PROGRESS.0 + PROGRESS.2 + 6.).contains(&x);
+        let on = (y - self.player().progress).abs() <= 9. && (PROGRESS.0 - 6. ..=PROGRESS.0 + PROGRESS.1 + 6.).contains(&x);
         on.then(|| self.seconds(t, x))
     }
     fn seconds(&self, t: &Track, x: f32) -> f64 {
-        ((x - PROGRESS.0) / PROGRESS.2).clamp(0., 1.) as f64 * t.length
+        ((x - PROGRESS.0) / PROGRESS.1).clamp(0., 1.) as f64 * t.length
     }
     fn stop_seeking(&mut self) {
         if self.seek.take().is_some() {
@@ -929,7 +979,7 @@ impl App {
         }
         let timing = self.badge().is_some();
         let more = if self.has_kuppo { 26. } else { 0. } + if self.tells_use() { LIGHT } else { 0. };
-        let (w, h) = if let Some((words, ..)) = self.sung() { (82. + self.sung_room(words), 32.) } else if self.playing() { (176., 32.) } else if timing { (112., 30.) } else { (92., 28.) };
+        let (w, h) = if let Some((words, ..)) = self.sung() { (82. + self.sung_room(words), 32.) } else if let Some(name) = self.song_name() { (82. + self.at.r.width(name, Font::Time).clamp(70., 190.) + 2., 32.) } else if self.playing() { (176., 32.) } else if timing { (112., 30.) } else { (92., 28.) };
         if self.at.hover.is_some() { (w + more + 8., h + 3., 14.) } else { (w + more, h, 13.) }
     }
 
@@ -1130,8 +1180,16 @@ impl App {
         taken
     }
 
+    /// The player as it is once everything has come to rest.
+    fn player(&self) -> Player {
+        Player::sized(self.panel.is_bare() as u8 as f32)
+    }
     fn panel_top(&self) -> f32 {
-        if self.track.is_some() { PLAYER_TOP } else { CLOCK_TOP }
+        if self.track.is_some() { self.player().top } else { CLOCK_TOP }
+    }
+    /// The same while the player still grows or shrinks.
+    fn drawn_top(&self) -> f32 {
+        if self.track.is_some() { Player::sized(self.at.f_big).top } else { CLOCK_TOP }
     }
 
     /// Takes the keyboard while a text field is in use, and hands it back afterwards.
@@ -1220,7 +1278,8 @@ impl App {
         if !self.at.open || self.track.is_none() {
             return None;
         }
-        BUTTONS.iter().position(|b| (x - b.0).hypot(y - CONTROLS_Y) <= 21.)
+        let p = self.player();
+        (0..BUTTONS.len()).position(|i| (x - p.button(i).0).hypot(y - p.button(i).1) <= 21. * p.buttons)
     }
 
     fn input(&mut self, i: Input) {
@@ -1314,7 +1373,6 @@ impl App {
                     self.set_open(true);
                 } else if self.at.spot.2 > 0.5 && self.track.is_none() && (p.0 - self.at.spot.0).hypot(p.1 - 40.) < 20. {
                     self.kuppo.poke();
-                    self.panel.set_shown(panel::Page::Wardrobe, true);
                     self.panel.act(panel::Act::Go(panel::Page::Wardrobe));
                     self.after_panel();
                 } else if let Some(s) = self.progress_at(self.local(x, y)) {
@@ -1840,7 +1898,8 @@ impl App {
                     && t.title != self.last_title
                 {
                     self.last_title = t.title.clone();
-                    if self.seen_first && !self.at.open && !self.in_game() {
+                    // With lyrics the words follow, and without any the name stays anyway.
+                    if self.seen_first && !self.at.open && !self.in_game() && !lyrics::wanted() {
                         let text = if t.artist.is_empty() {
                             t.title.clone()
                         } else {
@@ -2131,12 +2190,20 @@ impl App {
         let light = on(self.tells_use() && !self.at.open && !self.at.landing && self.alert.is_none() && !self.tells_volume() && !self.tucked());
         let trims = on(self.trim.is_some());
         let spot = self.kuppo_spot();
-        let (sings, at) = (self.line.0.is_some(), &mut self.at);
+        let (sings, named) = (self.line.0.is_some(), self.song_name().is_some());
+        let big = on(self.panel.is_bare());
+        let at = &mut self.at;
+        // It opens at the right size, and only changes it on screen.
+        if at.f_open < 0.01 {
+            at.f_big = big;
+        }
+        moving |= ease(&mut at.f_big, big, 13., dt);
         moving |= ease(&mut at.f_open, on(at.open), if at.open { 11. } else { 20. }, dt);
         moving |= ease(&mut at.f_music, on(music), 12., dt);
         moving |= ease(&mut at.f_song, on(song), 12., dt);
         moving |= ease(&mut at.f_warn, on(warn), 12., dt);
         moving |= ease(&mut at.f_words, on(sings), 14., dt);
+        moving |= ease(&mut at.f_name, on(named), 14., dt);
         moving |= ease(&mut at.f_land, lands, 14., dt);
         moving |= ease(&mut at.f_message, on(message), 12., dt);
         moving |= ease(&mut at.f_game, on(at.game), 12., dt);
@@ -2195,7 +2262,7 @@ impl App {
         let closed = (1. - self.at.f_open * 3.).clamp(0., 1.) * (1. - self.at.f_land) * (1. - self.at.f_tuck) * (h / 16.).clamp(0., 1.);
 
         // Collapsed layer.
-        let plain = closed * (1. - self.at.f_words) * (1. - self.at.f_song) * (1. - self.at.f_warn) * (1. - self.at.f_volume) * (1. - self.at.f_message);
+        let plain = closed * (1. - self.at.f_words) * (1. - self.at.f_name) * (1. - self.at.f_song) * (1. - self.at.f_warn) * (1. - self.at.f_volume) * (1. - self.at.f_message);
         // A running timer takes the clock's place.
         let badge = self.badge();
         let (label, ink) = badge.as_ref().map_or((&self.time, WHITE), |b| (b, self.accent.map(|v| 0.5 + 0.5 * v)));
@@ -2246,8 +2313,13 @@ impl App {
             let number = if mute { "Off".into() } else { format!("{:.0}", v * 100.) };
             r.text(&number, Font::Time, Right, Rect::new(x + w - 50., 0., 36., h), WHITE, loud * 0.9);
         }
-        // The words, each line rising into place as it begins.
-        let sing = closed * self.at.f_words * self.at.f_music * (1. - self.at.f_warn) * (1. - self.at.f_volume) * (1. - self.at.f_message) * (1. - self.at.f_song);
+        // What plays: its name, or the words, each line rising into place as it begins.
+        let song = closed * self.at.f_music * (1. - self.at.f_warn) * (1. - self.at.f_volume) * (1. - self.at.f_message) * (1. - self.at.f_song);
+        let (sing, named) = (song * self.at.f_words, song * self.at.f_name * (1. - self.at.f_words));
+        if named > 0.01 && let Some(t) = &self.track {
+            let left = x + if self.has_kuppo { 66. } else { 40. };
+            r.text(&t.title, Font::Time, Center, Rect::new(left, 0., x + inner - 38. - left, h), WHITE, named * 0.96);
+        }
         if sing > 0.01 && let Some((words, part, _)) = self.sung() {
             let left = x + if self.has_kuppo { 66. } else { 40. };
             let room = x + inner - 38. - left;
@@ -2277,10 +2349,11 @@ impl App {
         // The cover travels between its collapsed and open positions.
         if let Some(t) = &self.track {
             let o = self.at.f_open;
-            let side = lerp(20., 56., o);
-            let cover = Rect::new(x + lerp(10., 22., o), lerp((h - 20.) / 2., 18., o), side, side);
+            let p = Player::sized(self.at.f_big);
+            let side = lerp(20., p.cover.0, o);
+            let cover = Rect::new(x + lerp(10., 22., o), lerp((h - 20.) / 2., p.cover.1, o), side, side);
             r.squish(cover, 1. - 0.3 * self.pop);
-            r.cover(cover, lerp(5., 11., o), (small * (1. - self.at.f_open)).max(open) * (1. - 0.7 * self.pop));
+            r.cover(cover, lerp(5., 9. + side / 28., o), (small * (1. - self.at.f_open)).max(open) * (1. - 0.7 * self.pop));
             r.unsquish();
             self.draw_player(t, x, open)?;
         } else {
@@ -2295,7 +2368,7 @@ impl App {
         }
         let hover = self.at.hover.filter(|_| self.at.open).map(|p| (p.0 + (SURFACE.0 - self.target().0) / 2., p.1));
         if open > 0.01 || self.at.open && self.trim.is_none() {
-            self.panel.draw(r, (x, self.panel_top()), hover, self.accent, open);
+            self.panel.draw(r, (x, self.drawn_top()), hover, self.accent, open);
         }
         self.draw_status(x, w, open);
         self.draw_use(x, open);
@@ -2357,27 +2430,32 @@ impl App {
 
     fn draw_player(&self, t: &Track, x: f32, a: f32) -> Result<()> {
         let r = &self.at.r;
-        r.text(&t.title, Font::Title, Left, Rect::new(x + 92., 22., 266., 22.), WHITE, a);
-        r.text(&t.artist, Font::Body, Left, Rect::new(x + 92., 46., 266., 20.), WHITE, a * 0.6);
+        let p = Player::sized(self.at.f_big);
+        let left = x + lerp(92., 162., self.at.f_big);
+        for (s, font, (y, k), tall, ink) in [(&t.title, Font::Title, p.title, 22., 1.), (&t.artist, Font::Body, p.artist, 20., 0.6)] {
+            r.squish(Rect::new(left, y, 0., 0.), k);
+            r.text(s, font, Left, Rect::new(left, y - tall / 2., (x + 358. - left) / k, tall), WHITE, a * ink);
+            r.unsquish();
+        }
         if t.length > 0. {
             let now = self.seek.unwrap_or(t.now());
             // The line gets thicker under the pointer, and grows a knob to pull at.
             let thick = 4. + 3. * self.at.f_seek;
-            let bar = Rect::new(x + PROGRESS.0, PROGRESS.1 - thick / 2., PROGRESS.2, thick);
-            let (left, right) = (Rect::new(x + 22., 88., 48., 18.), Rect::new(x + 310., 88., 48., 18.));
+            let bar = Rect::new(x + PROGRESS.0, p.progress - thick / 2., PROGRESS.1, thick);
+            let (left, right) = (Rect::new(x + 22., p.progress - 9., 48., 18.), Rect::new(x + 310., p.progress - 9., 48., 18.));
             r.text(&clock(now), Font::Small, Left, left, WHITE, a * 0.6);
             r.text(&clock(t.length), Font::Small, Right, right, WHITE, a * 0.6);
             r.round(bar, thick / 2., WHITE, a * 0.18);
             let done = bar.w * (now / t.length) as f32;
             r.round(Rect { w: done, ..bar }, thick / 2., self.accent, a);
             let k = 6.5 * self.at.f_seek * if self.seek.is_some() { 1.2 } else { 1. };
-            r.round(Rect::new(bar.x + done - k, PROGRESS.1 - k, 2. * k, 2. * k), k, WHITE, a);
+            r.round(Rect::new(bar.x + done - k, p.progress - k, 2. * k, 2. * k), k, WHITE, a);
         }
         let hover = self.at.hover.and_then(|p| self.button_at(p));
-        for (i, (bx, _)) in BUTTONS.iter().enumerate() {
-            let (cx, cy) = (x + bx, CONTROLS_Y);
+        for i in 0..BUTTONS.len() {
+            let (cx, cy) = (x + p.button(i).0, p.controls);
             let down = if self.pressed.0 == i { self.pressed.1 } else { 0. };
-            r.squish(Rect::new(cx, cy, 0., 0.), 1. - 0.22 * down);
+            r.squish(Rect::new(cx, cy, 0., 0.), p.buttons * (1. - 0.22 * down));
             if hover == Some(i) {
                 r.round(Rect::new(cx - 19., cy - 19., 38., 38.), 19., WHITE, a * 0.13);
             }
@@ -2405,7 +2483,7 @@ impl App {
     /// Bottom row of the open notch: batteries, and the clock when music fills the top.
     fn draw_status(&self, x: f32, w: f32, a: f32) {
         let r = &self.at.r;
-        let y = self.panel_top() + self.panel.height() - 4.;
+        let y = self.drawn_top() + self.panel.height() - 4.;
         let mut cx = x + 22.;
         if let Some(b) = self.laptop {
             let c = if b.charging { GREEN } else if b.low() { RED } else { WHITE };
@@ -2444,7 +2522,8 @@ impl App {
             r.text("No mouse or headset found", Font::Small, Left, area, WHITE, a * 0.45);
         }
         if self.track.is_some() {
-            let area = Rect::new(x + w - 102., y + 11., 80., 21.);
+            // Left of the gear.
+            let area = Rect::new(x + w - 132., y + 11., 80., 21.);
             r.text(&self.time, Font::Time, Right, area, WHITE, a * 0.75);
         }
     }
@@ -2455,7 +2534,7 @@ impl App {
             return;
         }
         let r = &self.at.r;
-        let top = self.panel_top() + self.panel.height() + STATUS - 4.;
+        let top = self.drawn_top() + self.panel.height() + STATUS - 4.;
         let (says, does) = self.use_words();
         let c = self.use_colour();
         r.round(Rect::new(x + 14., top - 2., 352., 32.), 16., c, a * 0.13);
@@ -3268,12 +3347,11 @@ mod tests {
         a.has_kuppo = true;
         a.track = Some(song(20.));
         settle(&mut a);
-        let plain = a.at.w.x;
         let words = |s: &str| lyrics::Song::Words(vec![lyrics::Line { at: 15., text: s.into() }, lyrics::Line { at: 60., text: String::new() }]);
         a.wave.iter_mut().for_each(|w| *w = 0.6);
         a.panel.lyrics.found = words("Dancing under paper stars tonight");
         settle(&mut a);
-        assert!(a.at.w.x > plain && a.at.f_words > 0.99);
+        assert!(a.at.w.x > 250. && a.at.f_words > 0.99 && a.at.f_name < 0.01);
         a.kuppo.sings = 0.7;
         save(&a, "sings");
         a.panel.lyrics.found = words("A line so long that it can't possibly fit into the notch and has to move along with the song");
@@ -3282,10 +3360,74 @@ mod tests {
         assert!(a.at.w.x < 400.);
         a.kuppo.sings = 0.3;
         save(&a, "sings-long");
-        // Only instruments: the notch goes back to normal.
+        // Only instruments: just the clock, as the words will be back.
         a.track = Some(song(70.));
         settle(&mut a);
-        assert!(a.at.w.x == plain && a.at.f_words == 0.);
+        assert!(a.at.f_words == 0. && a.at.f_name == 0. && a.song_name().is_none());
+        save(&a, "sings-pause");
+    }
+
+    #[test]
+    fn names_the_song_without_lyrics() {
+        let (mut a, _told) = test_app();
+        let file = std::env::temp_dir().join(format!("notch-test-name-{}.json", std::process::id()));
+        a.panel = Panel::new(file.clone(), None);
+        a.has_kuppo = true;
+        a.track = Some(song(20.));
+        // Switched off, or none found for this song.
+        for found in [lyrics::Song::Off, lyrics::Song::Nothing] {
+            a.panel.lyrics.found = found;
+            settle(&mut a);
+            assert!(a.song_name() == Some("Northbound") && a.at.f_name > 0.99);
+        }
+        save(&a, "song-name");
+        a.panel.lyrics.found = lyrics::Song::Looking;
+        assert!(a.song_name().is_none());
+        a.track.as_mut().unwrap().length = 0.;
+        assert!(a.song_name().is_some());
+        a.track = Some(Track { title: "A title so long that it can't possibly fit into the notch (Official Video)".into(), ..song(20.) });
+        a.panel.lyrics.found = lyrics::Song::Off;
+        settle(&mut a);
+        assert!(a.at.w.x < 310.);
+        save(&a, "song-name-long");
+        // A timer is more urgent, and nothing plays while paused.
+        a.panel.act(panel::Act::TimerStart(300));
+        assert!(a.song_name().is_none());
+        a.panel.act(panel::Act::TimerStop);
+        a.track = Some(Track { playing: false, ..song(20.) });
+        assert!(a.song_name().is_none());
+        let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn only_the_basics() {
+        let (mut a, _told) = test_app();
+        let file = std::env::temp_dir().join(format!("notch-test-basics-{}.json", std::process::id()));
+        a.panel = Panel::new(file.clone(), None);
+        a.headset = Some(Slot::Battery(battery::Battery { level: 80, charging: false }));
+        a.mouse = Some(Slot::Battery(battery::Battery { level: 64, charging: false }));
+        a.panel.act(panel::Act::Basics);
+        a.set_open(true);
+        a.panel.motion.still = true;
+        settle(&mut a);
+        save(&a, "basics");
+        a.track = Some(song(70.));
+        settle(&mut a);
+        save(&a, "basics-music");
+        a.panel.act(panel::Act::Show(panel::Page::Home));
+        settle(&mut a);
+        let big = Player::sized(1.);
+        assert!((a.at.h.x - big.top - STATUS).abs() < 0.5 && big.top > PLAYER_TOP && a.at.f_big > 0.99);
+        // What is bigger is also clicked where it is.
+        assert!(a.button_at(big.button(1)) == Some(1) && a.button_at((190., 131.)).is_none());
+        assert!(a.progress_at((190., big.progress)).is_some() && a.progress_at((190., 97.)).is_none());
+        save(&a, "nothing-but-music");
+        // The gear is still there to bring them back.
+        a.input(Input::Click(349, big.top as i32 + 17));
+        settle(&mut a);
+        assert!(a.at.h.x > 400. && a.at.f_big < 0.01 && a.button_at((190., 131.)) == Some(1));
+        save(&a, "choosing");
+        let _ = std::fs::remove_file(file);
     }
 
     #[test]
@@ -3431,7 +3573,7 @@ mod tests {
         a.track = Some(song(20.));
         a.wave = [0.4, 0.95, 0.7, 0.3];
         settle(&mut a);
-        assert_eq!(a.at.w.x, 202.);
+        assert!(a.song_name().is_some() && a.at.w.x > 82. + 70. + 26.);
         a.wave = [0.4, 0.95, 0.7, 0.3];
         save(&a, "kuppo-music");
         // The player needs the room when it is open; without music he is at home.

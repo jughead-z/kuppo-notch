@@ -38,7 +38,7 @@ impl Track {
     }
 }
 
-pub const COVER: u32 = 160;
+pub const COVER: u32 = 256;
 pub struct Cover {
     pub pixels: Vec<u8>,
     pub accent: [f32; 3],

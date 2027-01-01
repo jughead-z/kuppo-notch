@@ -123,6 +123,10 @@ impl Page {
     }
 }
 
+/// What the tabs are called where the user picks them.
+const TAB_NAMES: [&str; 6] = ["Home", "Time", "Day", "Tools", "AI", "Online"];
+/// The list where the user picks: where it starts, and how far apart its rows are.
+const PICK: (f32, f32) = (38., 33.);
 const TABS: [(&str, &[Page]); 6] = [
     ("\u{E80F}", &[Home]),
     ("\u{E823}", &[Timer, Focus, Stopwatch, Countdown, Breaks, World, Week, Progress]),
@@ -278,6 +282,13 @@ pub enum Act {
     /// Choose what the page with all limits shows, and one of those choices.
     EditLimits,
     Limit(&'static str),
+    /// Choose what the open notch shows: the list itself, the widgets of one tab, one of them, a whole tab.
+    Arrange,
+    Unfold(usize),
+    Show(Page),
+    ShowAll(usize),
+    Basics,
+    Everything,
 }
 
 /// Keys the text fields understand.
@@ -368,6 +379,9 @@ pub struct Panel {
     linking: bool,
     /// Whether the page with all limits shows its choices.
     choosing: bool,
+    /// Whether the choice of what shows is open, and which tab in it.
+    arranging: bool,
+    unfolded: Option<usize>,
     /// How many changes to calendars there were when they were asked last.
     changes: u32,
     apps: Vec<Found>,
@@ -466,6 +480,16 @@ impl Ui<'_> {
         let dark = on * (luminance(self.accent) > 0.45) as u8 as f32;
         self.r.text(s, Font::Small, Center, r, [1. - 0.95 * dark; 3], self.a);
         self.r.unsquish();
+    }
+    fn switch(&self, r: Rect, on: bool, act: Act) {
+        // Easier to hit than it looks.
+        let over = self.hit(Rect::new(r.x - 8., r.y - 5., r.w + 16., r.h + 10.), act);
+        let h = self.m.ease(name(("switch over", act)), over as u8 as f32, 0., 16.);
+        let on = self.m.ease(name(("switch", act)), on as u8 as f32, on as u8 as f32, 14.);
+        self.r.round(r, r.h / 2., WHITE, self.a * (0.16 + 0.08 * h) * (1. - on));
+        self.r.round(r, r.h / 2., self.accent, self.a * on);
+        let (k, dark) = (r.h - 6., on * (luminance(self.accent) > 0.45) as u8 as f32);
+        self.r.round(Rect::new(r.x + 3. + (r.w - r.h) * on, r.y + 3., k, k), k / 2., [1. - 0.92 * dark; 3], self.a);
     }
     fn icon(&self, s: &str, r: Rect, act: Act) {
         let h = self.press(r, act);
@@ -613,7 +637,7 @@ fn clip_time(name: &str, now: &Local) -> Option<String> {
 impl Panel {
     pub fn new(path: PathBuf, tx: Option<Tx>) -> Self {
         let store = Store::load(&path);
-        Self {
+        let mut new = Self {
             clip_keys: "",
             copies: copies::List::with(&store.kept),
             store,
@@ -635,6 +659,8 @@ impl Panel {
             leaving: None,
             linking: false,
             choosing: false,
+            arranging: false,
+            unfolded: None,
             changes: 0,
             apps: vec![],
             found: vec![],
@@ -658,7 +684,9 @@ impl Panel {
             motion: Motion::new(),
             close: false,
             picking: false,
-        }
+        };
+        new.settle();
+        new
     }
 
     pub fn save(&self) {
@@ -668,20 +696,56 @@ impl Panel {
     }
 
     pub fn shows(&self, p: Page) -> bool {
-        p == Home || !self.store.hidden.iter().any(|h| h == p.name())
+        !self.store.hidden.iter().any(|h| h == p.name())
     }
     pub fn set_shown(&mut self, p: Page, on: bool) {
         self.store.hidden.retain(|h| h != p.name());
         if !on {
             self.store.hidden.push(p.name().into());
         }
-        if !self.shows(self.page) {
-            (self.tab, self.page) = (0, Home);
-        }
+        self.settle();
         self.save();
     }
+    /// Leaves a page that was switched off for the nearest one that shows.
+    fn settle(&mut self) {
+        if !self.shows(self.page) {
+            let all = (0..TABS.len()).flat_map(|t| TABS[t].1.iter().map(move |p| (t, *p)));
+            let (tab, _) = (self.tab, self.page);
+            let mut all: Vec<_> = all.filter(|p| self.shows(p.1)).collect();
+            all.sort_by_key(|p| p.0 != tab);
+            (self.tab, self.page) = all.first().copied().unwrap_or((0, Home));
+        }
+    }
+    /// The one on screen counts as well: something may lead to a page that is switched off.
     fn shown(&self, tab: usize) -> Vec<Page> {
-        TABS[tab].1.iter().copied().filter(|p| self.shows(*p)).collect()
+        TABS[tab].1.iter().copied().filter(|p| self.shows(*p) || *p == self.page && *p != Home).collect()
+    }
+    /// The tabs with something in them. A single one needs no row.
+    fn tabs(&self) -> Vec<usize> {
+        let all: Vec<usize> = (0..TABS.len()).filter(|t| !self.shown(*t).is_empty()).collect();
+        if all.len() < 2 { vec![] } else { all }
+    }
+    /// Nothing but Home is left, or not even that, so the music can have more room.
+    pub fn is_bare(&self) -> bool {
+        !self.arranging && self.page == Home && self.tabs().is_empty()
+    }
+    /// How many of a tab's widgets are on.
+    fn count(&self, tab: usize) -> usize {
+        TABS[tab].1.iter().filter(|p| self.shows(**p)).count()
+    }
+    /// Where things are in the list to choose from: each tab's row, and the widgets of the open one.
+    fn picks(&self) -> (Vec<f32>, Vec<(Page, Rect)>, f32) {
+        let (mut y, mut rows, mut chips) = (PICK.0, vec![], vec![]);
+        for (t, (_, pages)) in TABS.iter().enumerate() {
+            rows.push(y);
+            y += PICK.1;
+            if self.unfolded == Some(t) {
+                let (places, end) = wrap(pages.iter().map(|p| p.name()), y);
+                chips = pages.iter().copied().zip(places).collect();
+                y = end;
+            }
+        }
+        (rows, chips, y)
     }
 
     /// Chips naming the pages of this tab, wrapped into rows.
@@ -703,14 +767,40 @@ impl Panel {
     }
 
     pub fn height(&self) -> f32 {
+        if self.arranging {
+            return self.picks().2 + 62.;
+        }
         let chips = self.chips().last().map_or(0., |c| c.1.y + 32.);
-        42. + chips + self.page_height()
+        let tabs = if self.tabs().is_empty() { 0. } else { 42. };
+        tabs + chips + self.page_height()
+    }
+
+    /// Home has only what belongs to widgets that are on, and the clips: where each part starts, and its end.
+    fn home_parts(&self) -> (Option<f32>, f32, Option<f32>, Option<f32>, f32) {
+        let mut y = 0.;
+        let mut take = |on: bool, tall: f32| {
+            let at = y;
+            y += if on { tall } else { 0. };
+            on.then_some(at)
+        };
+        let timer = take(self.shows(Timer) || self.shows(Focus), 54.);
+        let lists = take(true, 154.).unwrap_or(0.);
+        let week = take(self.shows(Week), 70.);
+        let next = take(self.next_event().is_some(), 44.);
+        (timer, lists, week, next, y - 2.)
+    }
+    /// The lists on Home, and the one that shows.
+    fn lists(&self) -> (Vec<usize>, usize) {
+        let all: Vec<usize> = [(0, self.shows(Copies)), (1, self.shows(Todos)), (2, true)].into_iter().filter(|l| l.1).map(|l| l.0).collect();
+        let now = if all.contains(&self.list) { self.list } else { all[0] };
+        (all, now)
     }
 
     /// Cards with a varying amount in them are only as tall as they need.
     fn page_height(&self) -> f32 {
         match self.page {
-            Home if self.next_event().is_some() => 320.,
+            Home if !self.shows(Home) => 0.,
+            Home => self.home_parts().4,
             Words if !matches!(self.lyrics.found, Song::Words(_)) => 96.,
             Agents if self.agents.is_empty() => 78.,
             Agents => 16. + AGENT * self.agents.len().min(AGENTS_SHOWN) as f32 + if self.agents.len() > AGENTS_SHOWN { 20. } else { 0. },
@@ -738,6 +828,7 @@ impl Panel {
 
     pub fn opened(&mut self) {
         self.open = true;
+        self.settle();
         self.motion.still = !system::animations();
         self.motion.tab.set(0.);
         self.motion.page.set(0.);
@@ -747,6 +838,7 @@ impl Panel {
     /// Keeps what was typed in the notes; anything half-typed elsewhere stays in its field.
     pub fn closed(&mut self) {
         self.open = false;
+        self.arranging = false;
         self.motion.stop();
         self.leave_field();
     }
@@ -820,7 +912,7 @@ impl Panel {
         let on_page = match &self.page {
             Online(s) => vec![*s],
             AllLimits => self.limits().0,
-            Home => vec![Service::Calendar],
+            Home if self.shows(Online(Service::Calendar)) => vec![Service::Calendar],
             _ => return,
         };
         if self.changes != events::changes() {
@@ -957,6 +1049,7 @@ impl Panel {
             Act::Tab(t) => {
                 self.tab = t;
                 self.page = self.shown(t).first().copied().unwrap_or(Home);
+                self.settle();
                 self.motion.tab.set(0.);
                 self.motion.page.set(0.);
                 self.form.clear();
@@ -970,9 +1063,36 @@ impl Panel {
                 }
                 self.page = p;
                 self.form.clear();
-                (self.linking, self.choosing) = (false, false);
+                (self.linking, self.choosing, self.arranging) = (false, false, false);
                 self.look();
                 return;
+            }
+            Act::Arrange => {
+                self.arranging = !self.arranging;
+                self.unfolded = None;
+                self.settle();
+                self.motion.tab.set(0.);
+                self.motion.page.set(0.);
+                self.look();
+                return;
+            }
+            Act::Unfold(t) => {
+                self.unfolded = if self.unfolded == Some(t) { None } else { Some(t) };
+                return;
+            }
+            Act::Show(p) => return self.set_shown(p, !self.shows(p)),
+            Act::ShowAll(t) => {
+                let on = self.count(t) == 0;
+                TABS[t].1.iter().for_each(|p| self.set_shown(*p, on));
+                return;
+            }
+            Act::Basics => {
+                pages().for_each(|p| self.set_shown(p, false));
+                return self.set_shown(Home, true);
+            }
+            Act::Everything => {
+                self.store.hidden.clear();
+                self.settle();
             }
             Act::Type(f) => {
                 if self.field != Some(f) {
@@ -1424,21 +1544,32 @@ impl Panel {
         let grow = if m.still { 1. } else { out((m.page.get() - 0.12) / 0.8) };
         let ui = Ui { r, hits: &self.hits, hover, accent, a, m, grow };
         let (x, mut y) = (at.0 + 14., at.1);
-        let each = 352. / TABS.len() as f32;
-        // One light slides from tab to tab, and another from chip to chip.
-        let to = each * self.tab as f32;
-        let slide = m.spring(name("tab"), to, to);
-        let lean = 1. + 0.0035 * (slide - to).abs().min(60.);
-        let b = Rect::new(x + slide + 3., y, each - 6., 30.);
-        r.round(Rect::new(b.x - b.w * (lean - 1.) / 2., b.y, b.w * lean, b.h), 15., accent.map(|v| 0.5 + 0.5 * v), a * 0.2);
-        for (i, (icon, _)) in TABS.iter().enumerate() {
-            let b = Rect::new(x + each * i as f32 + 3., y, each - 6., 30.);
-            let h = ui.press(b, Act::Tab(i));
-            let on = m.ease(name(("tab", i)), (i == self.tab) as u8 as f32, 0., 14.);
-            r.text(icon, Font::Icon, Center, b, WHITE, a * (0.5 + 0.2 * h * (1. - on) + 0.5 * on));
-            r.unsquish();
+        // At the right end of the batteries' row, where it is also when nothing else is left.
+        ui.icon("\u{E713}", Rect::new(x + 322., y + self.height() + 4., 28., 28.), Act::Arrange);
+        if self.arranging {
+            r.enter.set(settled(m.page.get()));
+            self.draw_choice(&ui, x, y);
+            r.enter.set(None);
+            return;
         }
-        y += 40.;
+        let tabs = self.tabs();
+        if let Some(place) = tabs.iter().position(|t| *t == self.tab) {
+            let each = 352. / tabs.len() as f32;
+            // One light slides from tab to tab, and another from chip to chip.
+            let to = each * place as f32;
+            let slide = m.spring(name("tab"), to, to);
+            let lean = 1. + 0.0035 * (slide - to).abs().min(60.);
+            let b = Rect::new(x + slide + 3., y, each - 6., 30.);
+            r.round(Rect::new(b.x - b.w * (lean - 1.) / 2., b.y, b.w * lean, b.h), 15., accent.map(|v| 0.5 + 0.5 * v), a * 0.2);
+            for (i, t) in tabs.into_iter().enumerate() {
+                let b = Rect::new(x + each * i as f32 + 3., y, each - 6., 30.);
+                let h = ui.press(b, Act::Tab(t));
+                let on = m.ease(name(("tab", t)), (t == self.tab) as u8 as f32, 0., 14.);
+                r.text(TABS[t].0, Font::Icon, Center, b, WHITE, a * (0.5 + 0.2 * h * (1. - on) + 0.5 * on));
+                r.unsquish();
+            }
+            y += 42.;
+        }
         r.enter.set(settled(m.tab.get()));
         let chips = self.chips();
         if let Some((_, c)) = chips.iter().find(|c| c.0 == self.page) {
@@ -1458,6 +1589,34 @@ impl Panel {
         r.enter.set(if m.still { None } else { Some((m.page.get(), y)) });
         self.draw_page(&ui, x, y);
         r.enter.set(None);
+    }
+
+    /// The list to choose from: tabs with a switch each, and the widgets of the one that is open.
+    fn draw_choice(&self, ui: &Ui, x: f32, y: f32) {
+        let at = |dx: f32, dy: f32, w: f32, h: f32| Rect::new(x + dx, y + dy, w, h);
+        ui.text("What shows here", Font::Title, at(10., 0., 220., 28.));
+        ui.pill("Done", at(282., 1., 64., 26.), true, Act::Arrange);
+        let (rows, chips, end) = self.picks();
+        for (t, dy) in rows.into_iter().enumerate() {
+            let (all, on) = (TABS[t].1.len(), self.count(t));
+            let open = self.unfolded == Some(t);
+            let b = at(0., dy, 352., PICK.1 - 3.);
+            ui.row(b, if all > 1 { Act::Unfold(t) } else { Act::ShowAll(t) }, 0.05);
+            let a = if on > 0 { 1. } else { 0.5 };
+            ui.r.text(TABS[t].0, Font::Icon, Center, at(6., dy, 30., b.h), WHITE, ui.a * a);
+            ui.r.text(TAB_NAMES[t], Font::Body, Left, at(42., dy, 80., b.h), WHITE, ui.a * a);
+            if all > 1 {
+                ui.r.text(&format!("{on} of {all}"), Font::Small, Right, at(170., dy, 84., b.h), WHITE, ui.a * 0.55);
+                ui.r.text(if open { "\u{E70E}" } else { "\u{E70D}" }, Font::Icon, Center, at(262., dy, 24., b.h), WHITE, ui.a * 0.55);
+            }
+            ui.switch(at(304., dy + 5., 36., 20.), on > 0, Act::ShowAll(t));
+        }
+        for (p, c) in chips {
+            ui.pill(p.name(), Rect { x: x + c.x, y: y + c.y, ..c }, self.shows(p), Act::Show(p));
+        }
+        ui.pill("Just the basics", at(4., end + 4., 112., 26.), false, Act::Basics);
+        ui.pill("Everything", at(122., end + 4., 84., 26.), false, Act::Everything);
+        ui.dim("Right-click the notch for all other settings", at(8., end + 36., 320., 18.));
     }
 
     fn typed(&self, ui: &Ui, f: Field, hint: &str, r: Rect) {
@@ -1581,6 +1740,9 @@ impl Panel {
         let (s, now, t) = (&self.store, now(), system::local());
         let at = |dx: f32, dy: f32, w: f32, h: f32| Rect::new(x + dx, y + dy, w, h);
         let full = at(0., 0., 352., self.page_height() - 8.);
+        if self.page == Home && !self.shows(Home) {
+            return;
+        }
         if self.page != Home {
             ui.card(full);
         }
@@ -2157,9 +2319,14 @@ impl Panel {
         let (s, now) = (&self.store, now());
         let at = |dx: f32, dy: f32, w: f32, h: f32| Rect::new(x + dx, y + dy, w, h);
 
+        let (timer, lists, week, next, _) = self.home_parts();
+
         // A timer and a focus round, one click away.
-        ui.card(at(0., 0., 352., 46.));
-        if let Some(t) = s.timer {
+        if timer.is_some() {
+            ui.card(at(0., 0., 352., 46.));
+        }
+        if !self.shows(Timer) {
+        } else if let Some(t) = s.timer {
             ui.r.ring(x + 24., y + 23., 10., 3.5, t.left(now) as f32 / t.length.max(1) as f32 * ui.grow, ui.accent, ui.a);
             ui.text(&clock(t.left(now)), Font::Title, at(44., 0., 74., 46.));
             ui.pill(if t.running() { "Pause" } else { "Resume" }, at(122., 9., 66., 28.), false, Act::TimerToggle);
@@ -2177,25 +2344,32 @@ impl Panel {
             None => format!("Focus {}", RHYTHMS[s.focus.rhythm % 3].0),
             Some(t) => format!("{}  {}", if s.focus.resting { "Break" } else { "Focus" }, clock(t.left(now))),
         };
-        ui.pill(&focus, at(252., 9., 92., 28.), true, if s.focus.timer.is_none() { Act::FocusStart } else { Act::Go(Focus) });
+        if self.shows(Focus) {
+            ui.pill(&focus, at(252., 9., 92., 28.), true, if s.focus.timer.is_none() { Act::FocusStart } else { Act::Go(Focus) });
+        }
 
-        // Three lists share the place below.
+        // Up to three lists share the place below.
+        let y = y + lists - 54.;
+        let at = |dx: f32, dy: f32, w: f32, h: f32| Rect::new(x + dx, y + dy, w, h);
+        let (all, list) = self.lists();
+        let each = 348. / all.len() as f32;
         let line = at(0., 54., 352., 32.);
         ui.r.round(line, 12., WHITE, ui.a * 0.06);
-        let to = 2. + 116. * self.list as f32;
+        let to = 2. + each * all.iter().position(|l| *l == list).unwrap_or(0) as f32;
         let slide = ui.m.spring(name("list"), to, to);
-        ui.r.round(Rect::new(x + slide, line.y + 2., 116., 28.), 10., WHITE, ui.a * 0.17);
+        ui.r.round(Rect::new(x + slide, line.y + 2., each, 28.), 10., WHITE, ui.a * 0.17);
         let open: Vec<_> = s.todos.iter().enumerate().filter(|t| !t.1.done).collect();
         let todo = if open.is_empty() { "To do".into() } else { format!("To do  {}", open.len()) };
-        for (i, label) in ["Copied", &todo[..], "Clips"].into_iter().enumerate() {
-            let b = at(2. + 116. * i as f32, 56., 116., 28.);
+        for (place, i) in all.into_iter().enumerate() {
+            let label = ["Copied", &todo[..], "Clips"][i];
+            let b = at(2. + each * place as f32, 56., each, 28.);
             let h = ui.press(b, Act::List(i));
-            let on = ui.m.ease(name(("list", i)), (i == self.list) as u8 as f32, 0., 14.);
+            let on = ui.m.ease(name(("list", i)), (i == list) as u8 as f32, 0., 14.);
             ui.r.text(label, Font::Time, Center, b, WHITE, ui.a * (0.6 + 0.4 * on.max(h)));
             ui.r.unsquish();
         }
         let row = |i: usize| at(0., 92. + 37. * i as f32, 352., 35.);
-        match self.list {
+        match list {
             0 if !s.copies => {
                 ui.text("Keep a list of what you copy", Font::Body, at(12., 100., 330., 22.));
                 ui.dim("It stays on this PC. Quitting empties it, except what you keep.", at(12., 122., 336., 18.));
@@ -2236,12 +2410,16 @@ impl Panel {
             }
         }
 
-        ui.card(at(0., 208., 352., 62.));
-        self.draw_week(ui, x, y + 211., t);
+        // Back to where Home starts.
+        let y = y - lists + 54.;
+        if let Some(w) = week {
+            ui.card(Rect::new(x, y + w, 352., 62.));
+            self.draw_week(ui, x, y + w + 3., t);
+        }
 
         // What is next in the calendar.
-        if let Some(c) = self.next_event() {
-            let b = at(0., 278., 352., 36.);
+        if let (Some(n), Some(c)) = (next, self.next_event()) {
+            let b = Rect::new(x, y + n, 352., 36.);
             ui.row(b, Act::Go(Online(Service::Calendar)), 0.07);
             ui.r.round(Rect::new(b.x + 4., b.y + 7., 3., 22.), 1.5, ui.accent, ui.a);
             ui.text(&c.big, Font::Time, Rect::new(b.x + 16., b.y, 214., b.h));
@@ -2250,7 +2428,7 @@ impl Panel {
     }
     fn next_event(&self) -> Option<&Card> {
         let c = self.answer(Service::Calendar).and_then(|c| c.as_ref().ok())?;
-        (self.connected(Service::Calendar) && !c.rows.is_empty()).then_some(c)
+        (self.shows(Online(Service::Calendar)) && self.connected(Service::Calendar) && !c.rows.is_empty()).then_some(c)
     }
 }
 
@@ -2406,6 +2584,39 @@ mod tests {
         assert_eq!(p.page, Home);
         p.set_shown(Timer, true);
         assert!(p.shows(Timer) && !p.shows(Notes));
+        // Home keeps the timer and the clips, and there are two tabs to pick from.
+        assert!(p.tabs() == [0, 1] && p.lists() == (vec![2], 2) && p.home_parts().2.is_none());
+        p.set_shown(Home, false);
+        assert!(p.page == Timer && p.tabs().is_empty() && p.height() == Timer.height());
+        // Something may still lead to a page that is off, until the notch closes.
+        p.act(Act::Go(Wardrobe));
+        assert!(p.page == Wardrobe && !p.shows(Wardrobe) && p.tabs() == [1, 2]);
+        p.opened();
+        assert!(p.page == Timer);
+        p.set_shown(Timer, false);
+        assert!(p.height() == 0. && Panel::new(p.path.clone(), None).height() == 0.);
+        std::fs::remove_dir_all(p.path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn choosing_what_shows() {
+        let mut p = panel("arrange");
+        let whole = p.height();
+        p.act(Act::Arrange);
+        p.act(Act::Unfold(1));
+        p.act(Act::Show(Timer));
+        assert!(!p.shows(Timer) && p.count(1) == TABS[1].1.len() - 1);
+        // A tab's switch turns off what is left of it, and then all of it on.
+        p.act(Act::ShowAll(1));
+        assert!(p.count(1) == 0 && !p.tabs().contains(&1));
+        p.act(Act::ShowAll(1));
+        assert_eq!(p.count(1), TABS[1].1.len());
+        p.act(Act::Basics);
+        assert!(p.shows(Home) && pages().all(|w| !p.shows(w)));
+        assert_eq!(Store::load(&p.path).hidden, p.store.hidden);
+        p.act(Act::Everything);
+        p.act(Act::Arrange);
+        assert!(p.store.hidden.is_empty() && p.height() == whole && whole == 42. + 276.);
         std::fs::remove_dir_all(p.path.parent().unwrap()).unwrap();
     }
 
@@ -2502,6 +2713,22 @@ mod tests {
             std::fs::write(dir.join(format!("{name}.raw")), r.pixels(w as u32 * 2, h as u32 * 2).unwrap()).unwrap();
             p.act(Act::EditLimits);
         }
+        // Choosing what shows, and a few ways Home can look then.
+        let hidden = p.store.hidden.clone();
+        for (name, acts) in [
+            ("Choose", &[Act::Arrange][..]),
+            ("Choose day", &[Act::Unfold(2), Act::Show(Timeline), Act::ShowAll(5)]),
+            ("Home with less", &[Act::Arrange, Act::Show(Week), Act::Show(Online(Service::Calendar)), Act::Show(Copies), Act::Go(Home)]),
+            ("Home with basics", &[Act::Basics]),
+        ] {
+            acts.iter().for_each(|a| p.act(*a));
+            r.begin();
+            let c = [0.6, 0.64, 1.];
+            r.notch(Rect::new(45., 0., 380., crate::CLOCK_TOP + p.height() + crate::STATUS), 28., 0.6, c, 0., (c, 1., 130.)).unwrap();
+            p.draw(&r, (45., crate::CLOCK_TOP), None, c, 1.);
+            std::fs::write(dir.join(format!("{name}.raw")), r.pixels(w as u32 * 2, h as u32 * 2).unwrap()).unwrap();
+        }
+        p.store.hidden = hidden;
         // The home page's other lists, and with a timer still to start.
         p.act(Act::Go(Home));
         for i in 1..3 {
@@ -2598,6 +2825,11 @@ mod tests {
             p.act(Act::Go(w));
             assert!(crate::PLAYER_TOP + p.height() + crate::STATUS < crate::SURFACE.1 - 24., "{w:?}");
             assert!(p.chips().iter().all(|c| c.1.x + c.1.w <= 352.), "{w:?}");
+        }
+        p.act(Act::Arrange);
+        for t in 1..TABS.len() {
+            p.act(Act::Unfold(t));
+            assert!(crate::PLAYER_TOP + p.height() + crate::STATUS < crate::SURFACE.1 - 24., "{}", TAB_NAMES[t]);
         }
     }
 }

@@ -19,7 +19,7 @@ A Mac-style notch for Windows, with a glass bar to match. The notch sits at the 
 - **Kuppo** hangs from the edge of your screen. He watches the pointer, sways to your music, cheers for new messages, worries about empty batteries and naps when you're away. Click him and he hops. He types along when you type, and earns hats as you listen to music, finish to-dos and save clips.
 - **Shelf:** drag files, links or text onto the notch and Kuppo holds them. Drag them out again wherever you need them. Your files stay where they are.
 - **AI agents in one place:** see which Claude Code, Codex and Cursor chats are working, need you or are done.
-- **Lyrics that move with the song**, with Kuppo singing along. Off until you turn them on.
+- **Lyrics that move with the song**, with Kuppo singing along. Off until you turn them on. Without them, the closed notch shows the song's name.
 - **Updates in one click.** Kuppo tells you when there is a new version.
 - **Now playing:** title, artist, cover, progress, and previous / play / next. Works with any app that shows up in Windows' own media controls, such as Spotify or YouTube in a browser.
 - **Color that follows the cover** of the current song.
@@ -29,7 +29,7 @@ A Mac-style notch for Windows, with a glass bar to match. The notch sits at the 
 - **One-minute clips:** saves the last minute of your main screen, even if you weren't "recording".
 - **Cut and share:** a new clip shows up in the notch. Pull the two ends to the good part, then copy it or drag it straight into a chat. **Fit Discord** makes it small enough for a free account. The original stays as it is.
 - **Microphone and camera light:** a small dot when an app uses your microphone (orange) or camera (green), and which one. `Ctrl+Alt+M` mutes every microphone at once.
-- **Widgets:** timers, to-dos, calendar, app search, AI limits, GitHub and more, in small tabs.
+- **Widgets:** timers, to-dos, calendar, app search, AI limits, GitHub and more, in small tabs. Switch off the ones you don't want.
 - **A new bottom bar, if you want it:** floating glass pills in place of the Windows taskbar, with its own Start menu.
 - **New messages** slide into the notch with the sender and the text. Click one to open its app. During fullscreen games they wait until you're done.
 - **Answer right there.** When Claude Code asks something, or Claude Code or Codex wants to run a command, it appears in the notch with its buttons. Buttons in other apps' notifications can show up too, where the app allows it.
@@ -107,7 +107,7 @@ The bar takes the color of your current song. The Windows taskbar comes back whe
 
 ## Widgets
 
-Open the notch and pick a tab. Right-click it and open **Widgets** to hide the ones you don't use.
+Open the notch and pick a tab. Click the gear at the bottom right to choose what shows: switch off whole tabs, or open one and pick its widgets. **Just the basics** leaves your music, batteries and clips. Switch off Home as well and the clips go too. The music player is bigger when there are no widgets below it. Right-click the notch and open **Widgets** for the same list of widgets.
 
 | Tab | Widgets |
 |---|---|
