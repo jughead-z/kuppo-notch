@@ -50,7 +50,7 @@ A Mac-style notch for Windows, with a glass bar to match. The notch sits at the 
 
 The file isn't signed, so Windows may say "Windows protected your PC". If you trust it, choose **More info**, then **Run anyway**. You can also build it yourself, as described below.
 
-To remove it, first turn off **Answer Claude Code here** and **Answer Codex here** if you use them, and disconnect any services you connected (the **X** on their page), which also removes their keys. Then untick **Start with Windows**, choose **Quit Notch**, and delete the file and the folder `%APPDATA%\Notch`.
+To remove it, first turn off **Answer Claude Code here** and **Answer Codex here** if you use them, and disconnect any services you connected (the **X** on their page), which also removes their keys. Then untick **Start with Windows**, choose **Quit Notch**, and delete the file and the folder `%APPDATA%\Notch`. Your settings are in the registry, under `HKEY_CURRENT_USER\Software\Notch`; delete that key too if you don't want to keep them. Clips you saved stay where they are.
 
 ## Using it
 
@@ -213,7 +213,9 @@ Run the tests with `cargo test`. The voice test only checks real recordings if `
 
 ## Code signing policy
 
-Releases aren't signed yet. The plan is free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org), if they accept the project.
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+This is being applied for. Until the project is accepted, releases are not signed.
 
 - **What gets signed:** only `Notch.exe`, built by [GitHub Actions](.github/workflows/release.yml) from the source in this repository.
 - **Committer, reviewer and approver:** [jughead-z](https://github.com/jughead-z). Changes from anyone else are reviewed before they are merged, and each release is approved by hand.
